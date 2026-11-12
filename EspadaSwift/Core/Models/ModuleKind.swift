@@ -129,6 +129,9 @@ struct DictEntry: Identifiable, Hashable, Sendable {
     let sections: [LexiconArticle.Section]
     /// Other Strong codes this article cross-references.
     let strongRefs: [String]
+    /// Set when the Strong bridge found this concept article through the tapped word's Strong
+    /// code (amó → AMAR by G25), shown as «relacionado · G25».
+    var relatedStrong: String?
 
     init(
         topic: String,

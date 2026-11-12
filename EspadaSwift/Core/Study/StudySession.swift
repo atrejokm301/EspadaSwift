@@ -1277,10 +1277,12 @@ final class StudySession {
         }
         let wordTokens = selectedVerseTokens.filter(\.isTappableWord)
         let wordIndex = wordTokens.firstIndex(where: { $0.id == token.id })
-        let linked: [String] = token.strongCodes.compactMap { StrongResolve.normalizeStrong($0) }
+        // Content code first: «Dios» (G3588 G2316) must open θεός, not the article.
+        let linked: [String] = TaggedTwin.primaryFirst(token.strongCodes.compactMap { StrongResolve.normalizeStrong($0) })
 
         selectedWord = cleaned
         selectionSource = .wordTap
+        wordTapSerial &+= 1
         lexiconEntry = nil
         lexiconError = nil
         isLoadingLexicon = true
@@ -1557,6 +1559,59 @@ final class StudySession {
         persist()
     }
 
+    /// Own tags of the tapped word in the reading Bible's Strong-tagged edition of the same
+    /// text (TaggedTwin; the Bible itself when it carries own tags). nil when there is no twin,
+    /// the verses differ too much, or the word is untagged there.
+    @MainActor
+    private func twinCodesForTap(
+        store: ModuleStore,
+        book b: Int,
+        chapter c: Int,
+        wordIndex: Int?,
+        verseNumber: Int
+    ) async -> (codes: [String], title: String)? {
+        guard let wordIndex, let biblePath = activeBiblePath else { return nil }
+        let readingWords = selectedVerseTokens.filter(\.isTappableWord).map(\.text)
+        guard wordIndex < readingWords.count else { return nil }
+        let bibles = store.modules(of: .bible)
+        let twinPath = await Task.detached(priority: .userInitiated) {
+            TaggedTwinResolver.shared.twin(for: biblePath, among: bibles)
+        }.value
+        guard let twinPath, !Task.isCancelled,
+              let raw = try? await store.loadVerseRawAsync(modulePath: twinPath, book: b, chapter: c, verse: verseNumber),
+              let codes = TaggedTwin.codesForTap(readingWords: readingWords, wordIndex: wordIndex, twinRaw: raw)
+        else { return nil }
+        let title = bibles.first(where: { $0.path == twinPath }).map { $0.title.isEmpty ? $0.filename : $0.title }
+            ?? (twinPath as NSString).lastPathComponent
+        return (codes, title)
+    }
+
+    /// Show the twin's codes (content code first) with the interlinear's original word for the
+    /// same code when it has one.
+    private func applyTwinCodes(_ codes: [String], title: String, word: String, enrichFrom hits: [StrongHit]) {
+        let clean: (String) -> String = {
+            StrongResolve.isMorphologyCode($0) || StrongResolve.isDottedAnalyticalMorph($0) ? "" : $0
+        }
+        strongHits = codes.map { code in
+            let same = hits.first { StrongNormalizer.normalize($0.strong) == StrongNormalizer.normalize(code) }
+            return StrongHit(
+                strong: code,
+                spanish: word,
+                greek: clean(same?.greek ?? ""),
+                translit: clean(same?.translit ?? ""),
+                sourceModule: title
+            )
+        }
+        strongResolveNote = nil
+        isResolvingStrongs = false
+        if let first = codes.first {
+            setLexiconSearchToStrong(first)
+        }
+        rememberCurrentDictionaryQuery()
+        rememberCurrentLexiconQuery()
+        persist()
+    }
+
     /// Universal for **every** lexicon module (Strong, Swanson, Chávez, Tuggy, Multilexico, …):
     /// merge lemma + pronunciation into study state. Never replaces the Spanish word the
     /// user is studying when it is already a plausible gloss.
@@ -1676,6 +1731,36 @@ final class StudySession {
         }
 
         let probeWord = surfaceWord?.isEmpty == false ? (surfaceWord ?? word) : word
+
+        // The Strong-tagged edition of the same text answers first (TaggedTwin): its own tag for
+        // this exact word beats any interlinear guess. The interlinear only adds the original
+        // word for display.
+        let (tapBook, tapChapter) = (book, chapter)
+        let twin = await twinCodesForTap(
+            store: store, book: tapBook, chapter: tapChapter, wordIndex: wordIndex, verseNumber: verseNumber
+        )
+        // A newer tap cancelled this one: no interlinear lookups behind it on the serial queue.
+        guard !Task.isCancelled else { return }
+        if let twin {
+            var enrich: [StrongHit] = []
+            if !candidates.isEmpty {
+                enrich = (try? await store.resolveStrongsAsync(
+                    bookNumber: tapBook,
+                    chapter: tapChapter,
+                    verse: verseNumber,
+                    word: probeWord,
+                    wordIndex: nil,
+                    interlinearModules: candidates
+                ))?.hits ?? []
+            }
+            guard !Task.isCancelled else { return }
+            let stillSelected = selectedWord == nil
+                || selectedWord?.caseInsensitiveCompare(word) == .orderedSame
+                || (surfaceWord.map { selectedWord?.caseInsensitiveCompare($0) == .orderedSame } ?? false)
+            guard stillSelected else { return }
+            applyTwinCodes(twin.codes, title: twin.title, word: word, enrichFrom: enrich)
+            return
+        }
 
         guard !candidates.isEmpty else {
             isResolvingStrongs = false
@@ -2089,13 +2174,60 @@ final class StudySession {
         selectedVerseTokens = store.tokenizeVerse(raw: row.raw, verse: row.verse)
     }
 
+    /// The word tap the dictionary's Strong bridge serves: the word as tapped, that tap's codes
+    /// (content code first) and how it shows in `selectedWord` after the headword clean-up.
+    /// Kept across verse moves and module switches; a typed search or a Strong-chip tap ends it.
+    private struct DictionaryBridgeInput {
+        let tap: UInt64
+        let word: String
+        let codes: [String]
+        var shownAs: String
+    }
+
+    private var dictionaryBridge: DictionaryBridgeInput?
+    /// Bumped by every word tap (a new tap on the same word in another verse has other codes).
+    private var wordTapSerial: UInt64 = 0
+    /// Newest dictionary reload: an older one (a tap's reload still bridging when the user
+    /// switches dictionaries) never writes its results.
+    private var dictionaryLoadGeneration: UInt64 = 0
+
+    /// Start, keep or end the bridge input for this reload (see `DictionaryBridgeInput`).
+    private func updateDictionaryBridge() {
+        switch selectionSource {
+        case .wordTap:
+            if let b = dictionaryBridge, b.tap == wordTapSerial, b.shownAs == selectedWord {
+                return // the same tap, reloaded (dictionary switch)
+            }
+            var codes: [String] = []
+            for hit in strongHits {
+                if let c = StrongResolve.normalizeStrong(hit.strong), !codes.contains(c) {
+                    codes.append(c)
+                }
+            }
+            if let w = selectedWord, !codes.isEmpty {
+                dictionaryBridge = DictionaryBridgeInput(tap: wordTapSerial, word: w, codes: TaggedTwin.primaryFirst(codes), shownAs: w)
+            } else {
+                dictionaryBridge = nil
+            }
+        case .search, .strongTap:
+            dictionaryBridge = nil
+        case .verseChange, .navigation:
+            if dictionaryBridge?.shownAs != selectedWord {
+                dictionaryBridge = nil
+            }
+        }
+    }
+
     @MainActor
     func reloadDictionary() async {
+        dictionaryLoadGeneration &+= 1
+        let generation = dictionaryLoadGeneration
         guard let store, let path = activeDictionaryPath else {
             dictionaryResults = []
             dictionaryError = "Seleccione un diccionario (solo uno a la vez)."
             return
         }
+        updateDictionaryBridge()
         // Build Spanish probes: user word + blu gloss + stems — never morph / Strong codes
         var probes: [String] = []
         func addProbe(_ raw: String?) {
@@ -2118,10 +2250,22 @@ final class StudySession {
         if let best = QueryNormalizer.preferredSpanishHeadword(probes) {
             selectedWord = best
         }
+        if dictionaryBridge != nil, let shown = selectedWord {
+            dictionaryBridge?.shownAs = shown
+        }
+        let bridge = dictionaryBridge
+        // Still the newest reload, for the same dictionary?
+        func isCurrent() -> Bool {
+            !Task.isCancelled && generation == dictionaryLoadGeneration && activeDictionaryPath == path
+        }
 
         isLoadingDictionary = true
         dictionaryError = nil
-        defer { isLoadingDictionary = false }
+        defer {
+            if generation == dictionaryLoadGeneration {
+                isLoadingDictionary = false
+            }
+        }
         do {
             var results: [DictEntry] = []
             var seenTopics = Set<String>()
@@ -2136,7 +2280,22 @@ final class StudySession {
                 }
                 if !results.isEmpty { break }
             }
-            guard !Task.isCancelled else { return }
+            guard isCurrent() else { return }
+            // Strong bridge: no full match for the tapped word → its concept's article first
+            // (amó → AMAR, creó → CREACIÓN), tagged «relacionado · G25»; the rest unchanged.
+            if let bridge, !results.contains(where: { StrongBridge.isFullMatch(topic: $0.topic, word: bridge.word) }) {
+                if !results.isEmpty {
+                    // The word's own results show now; the concept's article joins them on top.
+                    dictionaryResults = results
+                    isLoadingDictionary = false
+                }
+                let bridged = await strongBridgeEntries(store: store, path: path, word: bridge.word, codes: bridge.codes)
+                guard isCurrent() else { return }
+                if !bridged.isEmpty {
+                    let topics = Set(bridged.map { $0.topic.lowercased() })
+                    results = bridged + results.filter { !topics.contains($0.topic.lowercased()) }
+                }
+            }
             dictionaryResults = results
             if dictionaryResults.isEmpty {
                 dictionaryError = "Sin entrada para «\(primary)». En el menú superior, el punto verde marca diccionarios con coincidencia — pruébelos, o otra forma de la palabra."
@@ -2144,9 +2303,22 @@ final class StudySession {
         } catch is CancellationError {
             return
         } catch {
+            guard isCurrent() else { return }
             dictionaryResults = []
             dictionaryError = error.localizedDescription
         }
+    }
+
+    /// Strong bridge articles of one dictionary (`StrongBridge.select`, one trip to the module).
+    @MainActor
+    private func strongBridgeEntries(store: ModuleStore, path: String, word: String, codes: [String]) async -> [DictEntry] {
+        let lexicons = store.modules(of: .lexicon)
+        let cands = await Task.detached(priority: .userInitiated) { () -> [StrongBridge.Candidate] in
+            guard let idx = StrongGlossSource.shared.index(among: lexicons) else { return [] }
+            return StrongBridge.candidates(word: word, strongs: codes, index: idx)
+        }.value
+        guard !cands.isEmpty, !Task.isCancelled else { return [] }
+        return (try? await store.strongBridgeEntriesAsync(modulePath: path, candidates: cands)) ?? []
     }
 
     @MainActor

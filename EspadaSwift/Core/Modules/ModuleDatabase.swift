@@ -355,6 +355,153 @@ final class ModuleDatabase: @unchecked Sendable {
         }
     }
 
+    /// The raw Definition of one Strong topic (G25, G0025 …) of the Lexicon (or Dictionary)
+    /// table, or nil. Used to recognise a Spanish Strong lexicon cheaply (Strong bridge).
+    func rawDefinition(strong: String) throws -> String? {
+        try dbQueue.read { db in
+            guard let schema = try topicSchema(db, prefer: "lexicon") else { return nil }
+            for c in StrongNormalizer.candidates(strong) {
+                if let row = try Row.fetchOne(
+                    db,
+                    sql: """
+                    SELECT "\(schema.definitionCol)" FROM "\(schema.table)"
+                    WHERE "\(schema.topicCol)" = ? COLLATE NOCASE
+                    LIMIT 1
+                    """,
+                    arguments: [c]
+                ) {
+                    let def = cellString(row, schema.definitionCol)
+                    if !def.isEmpty, !ESwordText.looksEncrypted(def) { return def }
+                }
+            }
+            return nil
+        }
+    }
+
+    /// Every (topic, raw definition) of the Lexicon (or Dictionary) table, encrypted rows
+    /// skipped. For whole-module indexes: the Strong bridge reads a Strong lexicon once.
+    func allTopicDefinitions() throws -> [(topic: String, definition: String)] {
+        try dbQueue.read { db in
+            guard let schema = try topicSchema(db, prefer: "lexicon") else { return [] }
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT \"\(schema.topicCol)\", \"\(schema.definitionCol)\" FROM \"\(schema.table)\""
+            )
+            return rows.compactMap { row in
+                let def = cellString(row, schema.definitionCol)
+                guard !def.isEmpty, !ESwordText.looksEncrypted(def) else { return nil }
+                return (cellString(row, schema.topicCol), def)
+            }
+        }
+    }
+
+    /// Strong bridge articles of this dictionary (`StrongBridge.select`): headwords are found
+    /// by topic only (exact topic over case / accent variants, or a «glosa, sinónimo» list), and
+    /// only the chosen ones are decoded. Never the prefix scan of `dictionaryLookup`.
+    func strongBridgeEntries(candidates: [StrongBridge.Candidate], limit: Int = 3) throws -> [DictEntry] {
+        try dbQueue.read { db in
+            guard let schema = try topicSchema(db, prefer: "dictionary") else { return [] }
+            let picked = try StrongBridge.select(candidates, limit: limit, key: { "\($0.rowid)" }) { gloss in
+                try bridgeHeadword(db, schema: schema, gloss: gloss)
+            }
+            return try picked.compactMap { p -> DictEntry? in
+                guard let row = try Row.fetchOne(
+                    db,
+                    sql: "SELECT \"\(schema.topicCol)\", \"\(schema.definitionCol)\" FROM \"\(schema.table)\" WHERE rowid = ?",
+                    arguments: [p.row.rowid]
+                ) else { return nil }
+                guard var entry = rowsToEntries([row], schema: schema, limit: 1).first else { return nil }
+                entry.relatedStrong = p.candidate.code
+                return entry
+            }
+        }
+    }
+
+    /// The first headword the bridge accepts for one gloss (rowid + topic only).
+    private func bridgeHeadword(_ db: Database, schema: TopicSchema, gloss: String) throws -> DictionaryTopic? {
+        let folded = StrongBridge.fold(gloss)
+        func accepted(_ rows: [Row]) -> DictionaryTopic? {
+            for row in rows {
+                let topic = cellString(row, schema.topicCol)
+                if StrongBridge.fold(topic) == folded || StrongBridge.isSynonymListHeadword(topic: topic, gloss: gloss) {
+                    return DictionaryTopic(rowid: (row[0] as Int64?) ?? 0, topic: topic)
+                }
+            }
+            return nil
+        }
+        let t = schema.topicCol
+        let variants = dedupeTopics(QueryNormalizer.dictionaryVariants(gloss))
+        if !variants.isEmpty {
+            let ors = variants.map { _ in "\"\(t)\" = ? COLLATE NOCASE" }.joined(separator: " OR ")
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT rowid, \"\(t)\" FROM \"\(schema.table)\" WHERE \(ors) LIMIT 8",
+                arguments: StatementArguments(variants)
+            )
+            if let hit = accepted(rows) { return hit }
+        }
+        // «GLOSA, SINÓNIMO» headwords (glosses are letters only: no LIKE wildcards inside).
+        for q in dedupeTopics(QueryNormalizer.primaryDictionaryProbes(gloss)) {
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT rowid, \"\(t)\" FROM \"\(schema.table)\" WHERE \"\(t)\" LIKE ? LIMIT 8",
+                arguments: ["\(q),%"]
+            )
+            if let hit = accepted(rows) { return hit }
+        }
+        return nil
+    }
+
+    /// Every topic with its rowid, for the topic index. `prefer`: "dictionary" reads the
+    /// Dictionary table first, "lexicon" the Lexicon table first (either falls back to the other).
+    func allTopics(prefer: String) throws -> [DictionaryTopic] {
+        try dbQueue.read { db in
+            guard let schema = try topicSchema(db, prefer: prefer) else { return [] }
+            let rows = try Row.fetchAll(db, sql: "SELECT rowid, \"\(schema.topicCol)\" FROM \"\(schema.table)\"")
+            return rows.map { row in
+                DictionaryTopic(rowid: (row[0] as Int64?) ?? 0, topic: cellString(row, schema.topicCol))
+            }
+        }
+    }
+
+    /// One topic's article by rowid (a tap in the topic index opens exactly that topic), built
+    /// like every other dictionary entry; nil when the row is gone, empty or encrypted.
+    func topicEntry(rowid: Int64, prefer: String) throws -> DictEntry? {
+        try dbQueue.read { db in
+            guard let schema = try topicSchema(db, prefer: prefer) else { return nil }
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT \"\(schema.topicCol)\", \"\(schema.definitionCol)\" FROM \"\(schema.table)\" WHERE rowid = ?",
+                arguments: [rowid]
+            )
+            return rowsToEntries(rows, schema: schema, limit: 1).first
+        }
+    }
+
+    /// Index-row previews (lemma, transliteration, glosses) for a few topics at once, decoded
+    /// like any entry. Rows that are gone, empty or encrypted get an empty preview.
+    func topicPreviews(rowids: [Int64], prefer: String) throws -> [Int64: TopicPreview] {
+        guard !rowids.isEmpty else { return [:] }
+        return try dbQueue.read { db in
+            guard let schema = try topicSchema(db, prefer: prefer) else { return [:] }
+            let marks = rowids.map { _ in "?" }.joined(separator: ",")
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT rowid, \"\(schema.topicCol)\", \"\(schema.definitionCol)\" FROM \"\(schema.table)\" WHERE rowid IN (\(marks))",
+                arguments: StatementArguments(rowids)
+            )
+            var out: [Int64: TopicPreview] = [:]
+            for row in rows {
+                let id = (row[0] as Int64?) ?? 0
+                out[id] = rowsToEntries([row], schema: schema, limit: 1).first.map(TopicPreview.init(entry:)) ?? .empty
+            }
+            for id in rowids where out[id] == nil {
+                out[id] = .empty
+            }
+            return out
+        }
+    }
+
     /// Fast existence check for module picker badges (indexed equality first).
     func hasDictionaryHit(query: String) throws -> Bool {
         let variants = QueryNormalizer.dictionaryVariants(query)

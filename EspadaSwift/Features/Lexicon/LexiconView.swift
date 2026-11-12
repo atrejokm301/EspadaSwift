@@ -8,6 +8,19 @@ struct LexiconView: View {
     /// Full passage list lives in a sheet so the definition keeps the screen.
     @State var showConcordance = false
 
+    // MARK: Topic index (Kevin 2026-11-12: «un índice para el léxico … para todos los léxicos»)
+
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var browser = TopicIndexBrowser(prefer: "lexicon")
+    @State private var previews = TopicPreviewLoader(prefer: "lexicon")
+    /// What the index points at: the entry shown, or what is being typed (debounced).
+    @State private var indexQuery = ""
+    @State private var showIndexSheet = false
+
+    /// iPad (and any regular width) shows the index beside the entry; compact widths open it
+    /// as a sheet from «Índice».
+    private var showsIndexColumn: Bool { horizontalSizeClass == .regular }
+
     var body: some View {
         @Bindable var session = session
         return NavigationStack {
@@ -24,7 +37,7 @@ struct LexiconView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.orange.opacity(0.14))
                 }
-                content
+                mainArea
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -45,6 +58,11 @@ struct LexiconView: View {
                             session.setActiveModule(path: path, kind: .lexicon)
                         }
                         Spacer()
+                        if !showsIndexColumn {
+                            TopicIndexButton(enabled: session.activeLexiconPath != nil) {
+                                showIndexSheet = true
+                            }
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
@@ -107,7 +125,169 @@ struct LexiconView: View {
                     .environment(session)
                     .environment(themes)
             }
+            // Topic index: follows the entry shown; typing moves it without searching.
+            .task(id: session.activeLexiconPath) {
+                previews.use(path: session.activeLexiconPath)
+                if indexQuery.isEmpty {
+                    indexQuery = session.lexiconEntry?.topic ?? session.lexiconQueryField
+                }
+            }
+            .onChange(of: session.lexiconEntry?.topic) { _, topic in
+                if let topic, !topic.isEmpty {
+                    indexQuery = topic
+                }
+            }
+            .task(id: session.lexiconQueryField) {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                let typed = session.lexiconQueryField.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !typed.isEmpty {
+                    indexQuery = typed
+                }
+            }
+            .onChange(of: session.focusToken) { _, _ in
+                // A new tap or search shows its own entry.
+                browser.close()
+            }
+            .onChange(of: session.activeLexiconPath) { _, path in
+                browser.close()
+                previews.use(path: path)
+            }
+            .sheet(isPresented: $showIndexSheet) {
+                TopicIndexSheet(
+                    query: $session.lexiconQueryField,
+                    prompt: "Ir a un número (G25, H3068)…",
+                    onSubmit: {
+                        session.searchLexicon(session.lexiconQueryField)
+                        showIndexSheet = false
+                    },
+                    onClose: { showIndexSheet = false }
+                ) {
+                    indexPane { row in
+                        browser.open(row, path: session.activeLexiconPath, store: store)
+                        showIndexSheet = false
+                    }
+                }
+            }
         }
+    }
+
+    // MARK: - Layout with the topic index
+
+    @ViewBuilder
+    private var mainArea: some View {
+        if showsIndexColumn {
+            HStack(spacing: 0) {
+                indexPane { row in
+                    browser.open(row, path: session.activeLexiconPath, store: store)
+                }
+                .frame(width: 320)
+                Rectangle()
+                    .fill(themes.theme.hairline)
+                    .frame(width: 0.5)
+                articlePane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            articlePane
+        }
+    }
+
+    @ViewBuilder
+    private var articlePane: some View {
+        if let browsed = browser.browsed {
+            TopicBrowsedList(backTitle: backTitle, browsed: browsed, onBack: { browser.close() }) { entry in
+                browsedEntryCard(entry)
+            }
+        } else {
+            content
+        }
+    }
+
+    private func indexPane(onOpen: @escaping (DictionaryTopicIndex.Row) -> Void) -> some View {
+        TopicIndexPane(
+            browser: browser,
+            path: session.activeLexiconPath,
+            query: indexQuery,
+            emptyModuleText: "Elija un léxico para ver su índice.",
+            onOpen: onOpen,
+            onStep: { delta in
+                browser.step(delta, query: indexQuery, path: session.activeLexiconPath, store: store)
+            }
+        ) { row, highlighted in
+            LexiconIndexRow(row: row, highlighted: highlighted, previews: previews)
+        }
+    }
+
+    /// «Volver a «amó» · G25»: back to the entry of the tap (or of the typed code).
+    private var backTitle: String {
+        let code = session.lexiconStrongForSearchBar
+        if let w = session.selectedWord, !w.isEmpty, StrongResolve.isPlausibleSpanishGloss(w) {
+            return code.map { "Volver a «\(w)» · \($0)" } ?? "Volver a «\(w)»"
+        }
+        if let code {
+            return "Volver a \(code)"
+        }
+        return "Volver"
+    }
+
+    /// A topic opened from the index: its lemma, transliteration and definition, in the same
+    /// card style as the entry of a tap (links inside open as usual).
+    private func browsedEntryCard(_ entry: DictEntry) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(entry.topic)
+                    .font(ScriptText.isPrimarilyHebrewOrGreek(entry.topic)
+                        ? BiblicalScriptFont.body(size: themes.bodyFontSize + 6)
+                        : themes.headlineFont)
+                    .foregroundStyle(themes.theme.accent)
+                    .textSelection(.enabled)
+                if !entry.originalScript.isEmpty, entry.originalScript != entry.topic {
+                    Text(entry.originalScript)
+                        .font(BiblicalScriptFont.body(size: themes.bodyFontSize + 6))
+                        .foregroundStyle(themes.theme.primaryText)
+                        .textSelection(.enabled)
+                }
+            }
+            if !entry.pronunciation.isEmpty {
+                Text(entry.pronunciation)
+                    .font(.system(size: max(15, themes.bodyFontSize - 1), weight: .semibold, design: .serif))
+                    .italic()
+                    .foregroundStyle(themes.theme.secondaryText)
+                    .accessibilityLabel("Pronunciación: \(entry.pronunciation)")
+            }
+            Divider().overlay(themes.theme.hairline)
+            if entry.sections.isEmpty {
+                LinkableStudyText(plain: entry.plain) { link in
+                    session.openStudyLink(link)
+                }
+            } else {
+                ForEach(Array(entry.sections.enumerated()), id: \.offset) { _, section in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(section.title.uppercased())
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(themes.theme.accent)
+                        LinkableStudyText(plain: section.plain) { link in
+                            session.openStudyLink(link)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .padding(ReadingMetrics.cardPadding(fontSize: themes.bodyFontSize))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(themes.theme.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(themes.theme.hairline, lineWidth: 1)
+        )
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 12, trailing: 10))
     }
 
     @ViewBuilder

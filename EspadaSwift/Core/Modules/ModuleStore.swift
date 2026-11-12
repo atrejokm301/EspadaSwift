@@ -169,6 +169,9 @@ final class ModuleStore {
         dbLock.unlock()
         chapterCache.shrink(to: 2)
         clearInterlinearTokenCache()
+        // Study indexes rebuild on next use.
+        StrongGlossSource.shared.clear()
+        DictionaryTopicIndexCache.shared.clear()
     }
 
     /// After pressure eases (next chapter load / resume), allow a few more handles again.
@@ -812,6 +815,18 @@ final class ModuleStore {
 
     func lookupDictionaryAsync(modulePath: String, query: String) async throws -> [DictEntry] {
         try await onIOQueue { try self.lookupDictionary(modulePath: modulePath, query: query) }
+    }
+
+    /// Strong bridge articles of one dictionary, in one trip to the module.
+    func strongBridgeEntriesAsync(modulePath: String, candidates: [StrongBridge.Candidate]) async throws -> [DictEntry] {
+        try await onIOQueue {
+            try self.withDatabase(path: modulePath) { try $0.strongBridgeEntries(candidates: candidates) }
+        }
+    }
+
+    /// One topic by rowid (a tap in a topic index). `prefer`: "dictionary" or "lexicon".
+    func topicEntryAsync(modulePath: String, rowid: Int64, prefer: String) async throws -> DictEntry? {
+        try await onIOQueue { try self.withDatabase(path: modulePath) { try $0.topicEntry(rowid: rowid, prefer: prefer) } }
     }
 
     func lookupLexicon(modulePath: String, strong: String) throws -> DictEntry? {
