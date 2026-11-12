@@ -80,6 +80,13 @@ if command -v xcrun >/dev/null; then
   ls -lh "$BIN"
 fi
 
+# NO_DEVICE_INSTALL=1: build + sign only (used by ~/.local/bin/resign-apps, which installs itself).
+if [[ "${NO_DEVICE_INSTALL:-0}" == "1" ]]; then
+  echo "==> NO_DEVICE_INSTALL=1 — built and signed, not installing."
+  echo "    App: $APP"
+  exit 0
+fi
+
 install_one() {
   local name="$1"
   local device="$2"
