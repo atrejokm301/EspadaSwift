@@ -134,7 +134,7 @@ final class OriginalScriptLinkTests: XCTestCase {
             guard run.link != nil else { return nil }
             return String(attributed[run.range].characters)
         }
-        XCTAssertTrue(linked.contains("Jua 3:16"), "\(linked)")
+        XCTAssertTrue(linked.contains("Jn 3:16"), "shown with the app's abbreviation: \(linked)")
         XCTAssertTrue(linked.contains("ἠγάπησεν"), "\(linked)")
     }
 }

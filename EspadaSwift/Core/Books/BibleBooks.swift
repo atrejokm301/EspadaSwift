@@ -95,6 +95,44 @@ enum BibleBooks {
         return "\(n) \(chapter)"
     }
 
+    /// A reference spelled with the app's own book names, whatever language the module
+    /// wrote it in: "Joh 3:16" → "Jn 3:16", "John 3:16-18" → "Juan 3:16-18".
+    /// `moduleSpelling` only decides the form — a full book name stays a full name and
+    /// anything else becomes the app's abbreviation. `nil` for a book outside 1…66.
+    static func appReference(
+        moduleSpelling: String,
+        book: Int,
+        chapter: Int,
+        verse: Int,
+        verseEnd: Int?
+    ) -> String? {
+        guard let info = self.book(number: book) else { return nil }
+        let full = fullNameKeys.contains(normalizeBookKey(moduleSpelling))
+        var label = "\(full ? info.name : info.abbreviation) \(chapter):\(verse)"
+        if let verseEnd, verseEnd != verse {
+            label += "-\(verseEnd)"
+        }
+        return label
+    }
+
+    /// Normalized full book names, Spanish and English. Everything else a module writes
+    /// before a reference is treated as an abbreviation.
+    private static let fullNameKeys: Set<String> = {
+        let english = [
+            "genesis", "exodus", "leviticus", "numbers", "deuteronomy", "joshua", "judges",
+            "ruth", "1samuel", "2samuel", "1kings", "2kings", "1chronicles", "2chronicles",
+            "ezra", "nehemiah", "esther", "job", "psalm", "psalms", "proverbs", "ecclesiastes",
+            "canticles", "isaiah", "jeremiah", "lamentations", "ezekiel", "daniel", "hosea",
+            "joel", "amos", "obadiah", "jonah", "micah", "nahum", "habakkuk", "zephaniah",
+            "haggai", "zechariah", "malachi", "matthew", "mark", "luke", "john", "acts",
+            "romans", "1corinthians", "2corinthians", "galatians", "ephesians", "philippians",
+            "colossians", "1thessalonians", "2thessalonians", "1timothy", "2timothy", "titus",
+            "philemon", "hebrews", "james", "1peter", "2peter", "1john", "2john", "3john",
+            "jude", "revelation",
+        ]
+        return Set(english + ["salmo"] + all.map { normalizeBookKey($0.name) })
+    }()
+
     // MARK: - Reference parsing (from Espada Mac `books.rs` aliases)
 
     /// Resolve e-Sword / Spanish / English book names and abbreviations to 1…66.

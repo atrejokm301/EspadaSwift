@@ -65,7 +65,10 @@ enum StudyLinkParser {
 
     private struct Match {
         let range: Range<String.Index>
-        let link: StudyLink
+        /// `nil` for a reference the module mistyped ("2Th 5:23"): relabelled, not tappable.
+        let link: StudyLink?
+        /// Text shown in place of the module's own (`nil` keeps it as written).
+        var display: String? = nil
     }
 
     /// Cap link scanning so huge dictionary articles cannot freeze or jetsam the app.
@@ -77,26 +80,46 @@ enum StudyLinkParser {
     typealias ScriptResolver = (String) -> String?
 
     /// Build an AttributedString with tappable Strong + verse links.
+    /// Verse references are rewritten with the app's book names (`BibleBooks.appReference`),
+    /// so the text never shows a module's English "Joh 3:16" inside a Spanish app — the
+    /// returned characters can therefore differ from `plain`.
     static func attributed(
         _ plain: String,
         bodyColor: Color,
         linkColor: Color,
         scriptResolver: ScriptResolver? = nil
     ) -> AttributedString {
-        let scanSource: String
-        if plain.count > maxLinkScanChars {
-            scanSource = String(plain.prefix(maxLinkScanChars))
-        } else {
-            scanSource = plain
-        }
+        let scanEnd = plain.index(plain.startIndex, offsetBy: maxLinkScanChars, limitedBy: plain.endIndex)
+            ?? plain.endIndex
+        let scanSource = String(plain[..<scanEnd])
 
-        var attr = AttributedString(plain)
-        attr.foregroundColor = bodyColor
-
+        // One pass: copy the text, swapping each rewritten reference, and remember where
+        // every link landed in the new text (UTF-16 offsets, as NSRange needs).
         let matches = findMatches(in: scanSource, scriptResolver: scriptResolver)
+        var text = ""
+        text.reserveCapacity(plain.utf8.count)
+        var placed: [(NSRange, URL)] = []
+        var cursor = scanSource.startIndex
+        var offset = 0  // text.utf16.count, kept by hand: recounting is O(n) per match
         for m in matches {
-            guard let url = m.link.toURL() else { continue }
-            let ns = NSRange(m.range, in: scanSource)
+            let gap = scanSource[cursor..<m.range.lowerBound]
+            text += gap
+            offset += gap.utf16.count
+            let shown = m.display ?? String(scanSource[m.range])
+            let length = shown.utf16.count
+            if let url = m.link?.toURL() {
+                placed.append((NSRange(location: offset, length: length), url))
+            }
+            text += shown
+            offset += length
+            cursor = m.range.upperBound
+        }
+        text += scanSource[cursor...]
+        text += plain[scanEnd...]
+
+        var attr = AttributedString(text)
+        attr.foregroundColor = bodyColor
+        for (ns, url) in placed {
             guard let attrRange = Range(ns, in: attr) else { continue }
             attr[attrRange].link = url
             attr[attrRange].foregroundColor = linkColor
@@ -106,7 +129,7 @@ enum StudyLinkParser {
     }
 
     static func findLinks(in plain: String) -> [StudyLink] {
-        findMatches(in: plain, scriptResolver: nil).map(\.link)
+        findMatches(in: plain, scriptResolver: nil).compactMap(\.link)
     }
 
     private static func findMatches(
@@ -160,7 +183,7 @@ enum StudyLinkParser {
             let ns = NSRange(plain.startIndex..., in: plain)
             re.enumerateMatches(in: plain, options: [], range: ns) { result, _, _ in
                 guard let result,
-                      let full = Range(result.range, in: plain),
+                      var full = Range(result.range, in: plain),
                       let bookR = Range(result.range(at: 1), in: plain),
                       let chR = Range(result.range(at: 2), in: plain),
                       let vR = Range(result.range(at: 3), in: plain) else { return }
@@ -189,17 +212,39 @@ enum StudyLinkParser {
                     end = Int(plain[eR])
                 }
 
-                if let info = BibleBooks.book(number: bookNum) {
-                    if chapter < 1 || chapter > info.chapters { return }
-                } else if chapter < 1 || chapter > 150 {
-                    return
+                // A chapter or verse the book does not have is a typo in the module
+                // ("2Th 5:23", "Lev 33:9"): there is nothing to open, but the book name
+                // is still shown in the app's language below.
+                let chapters = BibleBooks.book(number: bookNum)?.chapters ?? 150
+                let opensVerse = (1...chapters).contains(chapter) && (1...200).contains(verse)
+                if let e = end, e < verse || e > 200 {
+                    // "Gen 1:5-2:3" crosses a chapter: link the first verse and leave
+                    // "-2:3" as text, instead of dropping the whole reference.
+                    end = nil
+                    full = full.lowerBound..<vR.upperBound
                 }
-                if verse < 1 || verse > 200 { return }
-                if let end, (end < verse || end > 200) { return }
+
+                // Rewrite only what cannot be prose that happens to start with an alias:
+                // - a lowercase word ("son 3:4") keeps reading as written;
+                // - a "." between the numbers is also how Spanish writes decimals and
+                //   thousands ("De 2.5 metros", "Son 3.000"): it keeps its old link, unrewritten;
+                // - numbers no reference has ("De 9:00", "Job 50.000") are left alone, so only
+                //   a plausible typo like "2Th 5:23" is relabelled without a link.
+                let looksLikeBook = bookRaw.first.map { $0.isUppercase || $0.isNumber } ?? false
+                let dotSeparated = plain[chR.upperBound..<vR.lowerBound].contains(".")
+                let rewritable = looksLikeBook && !dotSeparated
+                    && (1...150).contains(chapter) && (1...200).contains(verse)
+                let display = rewritable
+                    ? BibleBooks.appReference(
+                        moduleSpelling: bookRaw, book: bookNum,
+                        chapter: chapter, verse: verse, verseEnd: end)
+                    : nil
+                guard opensVerse || display != nil else { return }
 
                 matches.append(Match(
                     range: full,
-                    link: .verse(book: bookNum, chapter: chapter, verse: verse, verseEnd: end)
+                    link: opensVerse ? .verse(book: bookNum, chapter: chapter, verse: verse, verseEnd: end) : nil,
+                    display: display
                 ))
             }
         }

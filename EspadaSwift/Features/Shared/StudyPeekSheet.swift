@@ -229,9 +229,11 @@ struct LinkableStudyText: View {
             // form index can name a Strong's code for it.
             scriptResolver: { store.strong(forOriginalForm: $0) }
         )
+        // References are rewritten in the app's language, so the fonts are laid over the
+        // text actually shown, not the module's original.
         return ScriptText.applyScriptFonts(
             to: linked,
-            source: plain,
+            source: String(linked.characters),
             size: themes.bodyFontSize,
             latinFamily: themes.readingFontFamily
         )
