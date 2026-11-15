@@ -57,6 +57,7 @@
 		7F971452F85A2341E1464D22 /* ModuleDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 959F602FD3CFDD0B95FA0F73 /* ModuleDatabase.swift */; };
 		81A287ECC34901114FD77B5C /* StrongNormalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFE84F86E529DD5EA2F6973F /* StrongNormalizer.swift */; };
 		82304D058B4D8EF37F54477D /* StudySession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3680279C84BABD6BC0BFFDCA /* StudySession.swift */; };
+		82CB2611179D6E9EF9E9B7B1 /* SearchBarLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 138E9F1C93078135EA52A96D /* SearchBarLookupTests.swift */; };
 		831F6C906FA20D8BC1E8515C /* BibleBookAliasTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 609EDBBED16D5060740A9800 /* BibleBookAliasTests.swift */; };
 		8440CD477FC0021CE83EB4EB /* EspadaGlassTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD38297BDF0113F95972C7D /* EspadaGlassTests.swift */; };
 		88AB7108A4ABCBB13C9FD58C /* TopicIndexViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7A5026E8021DBCB4667C9E3 /* TopicIndexViews.swift */; };
@@ -118,6 +119,7 @@
 		0F0F8CB0EB039E98EA64D01E /* ModuleKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModuleKind.swift; sourceTree = "<group>"; };
 		1002E74AE1BABD02D9164454 /* RecentVersesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentVersesTests.swift; sourceTree = "<group>"; };
 		11A12A32B44322EACC2AA256 /* DictionaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictionaryView.swift; sourceTree = "<group>"; };
+		138E9F1C93078135EA52A96D /* SearchBarLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchBarLookupTests.swift; sourceTree = "<group>"; };
 		15AE1A11ACBB80651A35FA66 /* ThemePickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemePickerView.swift; sourceTree = "<group>"; };
 		15CB5C90612F384E495A3287 /* HighlightSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighlightSheet.swift; sourceTree = "<group>"; };
 		16EE8CFBF8A8463F896E85E2 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
@@ -261,6 +263,7 @@
 				1002E74AE1BABD02D9164454 /* RecentVersesTests.swift */,
 				1B8F82EA82A3F0C6B4E14FFA /* ReferenceLanguageProbeTests.swift */,
 				1A57DDCC37142DD54A366EE6 /* ReferenceLanguageTests.swift */,
+				138E9F1C93078135EA52A96D /* SearchBarLookupTests.swift */,
 				E44288E8530F6603AAC052AC /* SpanishConjugationTests.swift */,
 				4313A478407E33DDDD227DAF /* StrongBridgeProbeTests.swift */,
 				39BBCCC0835CAC6916AC2E4F /* StrongBridgeTests.swift */,
@@ -609,6 +612,7 @@
 				4D45F1E20FBD7626206DCEA1 /* RecentVersesTests.swift in Sources */,
 				7853B8CFF39335B939AD697C /* ReferenceLanguageProbeTests.swift in Sources */,
 				1E91331B3DE7D58C16E8F6ED /* ReferenceLanguageTests.swift in Sources */,
+				82CB2611179D6E9EF9E9B7B1 /* SearchBarLookupTests.swift in Sources */,
 				E8473E7A76A1F4449F68C2CA /* SpanishConjugationTests.swift in Sources */,
 				E11E548698EE1E0571E585A5 /* StrongBridgeProbeTests.swift in Sources */,
 				02D8E72E4C4CCAEFF3017F4E /* StrongBridgeTests.swift in Sources */,

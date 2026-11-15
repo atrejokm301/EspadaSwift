@@ -1880,10 +1880,17 @@ final class StudySession {
         persist()
     }
 
+    /// What `searchDictionary` searches; anything else (morphology codes, bare numbers) it refuses.
+    static func canSearchDictionary(_ query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty
+            && (StrongResolve.isPlausibleSpanishGloss(trimmed) || StrongResolve.looksLikeStrongCode(trimmed))
+    }
+
     func searchDictionary(_ query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard StrongResolve.isPlausibleSpanishGloss(trimmed) || StrongResolve.looksLikeStrongCode(trimmed) else {
+        guard Self.canSearchDictionary(trimmed) else {
             dictionaryError = "«\(trimmed)» no parece español (¿código de morfología?). Escriba la palabra de la Biblia."
             return
         }
@@ -1903,11 +1910,17 @@ final class StudySession {
         }
     }
 
+    /// A Strong number (H3068, G25 …), which Léxico's search looks up directly.
+    static func isLexiconCode(_ query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return StrongNormalizer.looksLikeStrong(trimmed) || StrongResolve.looksLikeStrongCode(trimmed)
+    }
+
     func searchLexicon(_ query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        let isStrong = StrongNormalizer.looksLikeStrong(trimmed) || StrongResolve.looksLikeStrongCode(trimmed)
+        let isStrong = Self.isLexiconCode(trimmed)
         if isStrong {
             setLexiconSearchToStrong(trimmed)
             if let linked = spanishGlossLinkedToStrong(strongCode ?? trimmed) {
@@ -2250,6 +2263,7 @@ final class StudySession {
         if let best = QueryNormalizer.preferredSpanishHeadword(probes) {
             selectedWord = best
         }
+        let searchedWord = selectedWord
         if dictionaryBridge != nil, let shown = selectedWord {
             dictionaryBridge?.shownAs = shown
         }
@@ -2281,6 +2295,35 @@ final class StudySession {
                 if !results.isEmpty { break }
             }
             guard isCurrent() else { return }
+            // A typed word whose own topic no spelling probe found: that topic from the index,
+            // found as the Índice finds it, case and accents ignored («justificacion» →
+            // JUSTIFICACIÓN), first. The probes expand accents only up to 16 spellings and
+            // SQLite NOCASE folds only A–Z, so long words typed without accents ended in «Sin
+            // entrada» (or only in a prefix neighbour) while the Índice highlighted the topic.
+            // Searched words only (typed in the bar): a tapped «amó» must not open «Amo».
+            let typedKey = DictionaryTopicIndex.key(primary)
+            if selectionSource == .search, !typedKey.isEmpty,
+               !results.contains(where: { DictionaryTopicIndex.key(DictionaryTopicIndex.displayTopic($0.topic)) == typedKey }) {
+                if !results.isEmpty {
+                    // A first index build can take a moment: what spelling found shows now.
+                    dictionaryResults = results
+                    isLoadingDictionary = false
+                }
+                let found = await indexTopicEntries(store: store, path: path, word: primary)
+                guard isCurrent() else { return }
+                if let first = found.first {
+                    let topics = Set(found.map { $0.topic.lowercased() })
+                    results = found + results.filter { !topics.contains($0.topic.lowercased()) }
+                    // Keep the dictionary's own spelling as the study word, so a verse move, a
+                    // relaunch or another dictionary finds it by spelling (and the dots see it) —
+                    // unless the word changed meanwhile (ⓧ, a tap, another search).
+                    if selectedWord == searchedWord, selectionSource == .search {
+                        selectedWord = Self.studySpelling(ofTopic: first.topic)
+                        rememberCurrentDictionaryQuery()
+                        persist()
+                    }
+                }
+            }
             // Strong bridge: no full match for the tapped word → its concept's article first
             // (amó → AMAR, creó → CREACIÓN), tagged «relacionado · G25»; the rest unchanged.
             if let bridge, !results.contains(where: { StrongBridge.isFullMatch(topic: $0.topic, word: bridge.word) }) {
@@ -2307,6 +2350,31 @@ final class StudySession {
             dictionaryResults = []
             dictionaryError = error.localizedDescription
         }
+    }
+
+    /// The articles of the topic `word` names in the dictionary's index, in index order (the
+    /// index is built once per module, off the tap IO queue). One article per topic text, as the
+    /// spelling probes give: `DictEntry.id` is the topic, and a list needs unique ids.
+    @MainActor
+    private func indexTopicEntries(store: ModuleStore, path: String, word: String) async -> [DictEntry] {
+        guard let idx = try? await TopicIndexStore.shared.index(path: path, prefer: "dictionary") else { return [] }
+        var out: [DictEntry] = []
+        var seen = Set<String>()
+        for row in idx.exactRows(for: word).prefix(8) where seen.insert(row.topic.lowercased()).inserted {
+            guard !Task.isCancelled else { break }
+            if let e = try? await store.topicEntryAsync(modulePath: path, rowid: row.rowid, prefer: "dictionary"),
+               !out.contains(where: { $0.topic.lowercased() == e.topic.lowercased() }) {
+                out.append(e)
+            }
+        }
+        return out
+    }
+
+    /// A dictionary topic as the study word: its own accents, an ALL-CAPS headword in lower case
+    /// («JUSTIFICACIÓN» → «justificación», «Jerusalén» stays).
+    static func studySpelling(ofTopic topic: String) -> String {
+        let t = DictionaryTopicIndex.displayTopic(topic)
+        return t == t.uppercased() ? t.lowercased() : t
     }
 
     /// Strong bridge articles of one dictionary (`StrongBridge.select`, one trip to the module).

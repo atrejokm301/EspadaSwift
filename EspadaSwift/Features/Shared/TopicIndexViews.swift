@@ -21,6 +21,23 @@ struct TopicIndexButton: View {
     }
 }
 
+/// «Cancelar» at the end of the search bar while the index shows under it (compact widths),
+/// like the Cancel of a system search bar: back to the article, keyboard down.
+struct LookupCancelButton: View {
+    let action: () -> Void
+    @Environment(ThemeManager.self) private var themes
+
+    var body: some View {
+        Button("Cancelar", action: action)
+            .font(.callout.weight(.medium))
+            .foregroundStyle(themes.theme.accent)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityHint("Cierra el índice y vuelve al artículo")
+    }
+}
+
 /// The index as a sheet (compact widths): medium / large detents, its own «Ir a…» field bound
 /// to the screen's search text, solid theme background like the module picker.
 struct TopicIndexSheet<Content: View>: View {

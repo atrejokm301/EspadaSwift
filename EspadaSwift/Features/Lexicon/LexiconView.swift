@@ -16,6 +16,7 @@ struct LexiconView: View {
     /// What the index points at: the entry shown, or what is being typed (debounced).
     @State private var indexQuery = ""
     @State private var showIndexSheet = false
+    @FocusState private var fieldFocused: Bool
 
     /// iPad (and any regular width) shows the index beside the entry; compact widths open it
     /// as a sheet from «Índice».
@@ -60,6 +61,7 @@ struct LexiconView: View {
                         Spacer()
                         if !showsIndexColumn {
                             TopicIndexButton(enabled: session.activeLexiconPath != nil) {
+                                leaveLookup()
                                 showIndexSheet = true
                             }
                         }
@@ -72,16 +74,35 @@ struct LexiconView: View {
                         Image(systemName: "globe.europe.africa")
                             .foregroundStyle(themes.theme.secondaryText)
                         // Direct bind to session — study taps only write Strong codes here
-                        TextField("H3068 / G25…", text: $session.lexiconQueryField)
+                        // Typing brings the index up. SwiftUI also calls this setter with
+                        // the bar's own text when the session writes a code into it, so only
+                        // a real change counts.
+                        TextField("H3068 / G25…", text: Binding(
+                            get: { session.lexiconQueryField },
+                            set: { new in
+                                let typed = new != session.lexiconQueryField
+                                session.lexiconQueryField = new
+                                if typed { beginLookup() }
+                            }
+                        ))
                             .foregroundStyle(themes.theme.primaryText)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                            .onSubmit { session.searchLexicon(session.lexiconQueryField) }
+                            .focused($fieldFocused)
+                            .submitLabel(.search)
+                            .onSubmit { submitSearch() }
                         Button("Buscar") {
-                            session.searchLexicon(session.lexiconQueryField)
+                            submitSearch()
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
+                        if lookingUp {
+                            LookupCancelButton {
+                                leaveLookup()
+                                // The code of the entry shown again, not the half-typed one.
+                                session.lexiconQueryField = shownCode ?? ""
+                            }
+                        }
                     }
                     .padding(12)
                     .espadaGlassChromeBar()
@@ -148,17 +169,27 @@ struct LexiconView: View {
             .onChange(of: session.focusToken) { _, _ in
                 // A new tap or search shows its own entry.
                 browser.close()
+                leaveLookup()
             }
             .onChange(of: session.activeLexiconPath) { _, path in
                 browser.close()
+                leaveLookup()
                 previews.use(path: path)
+            }
+            // Going into the search bar shows the index under it (compact widths; iPad has
+            // the index column). Typing keeps it up (the field's setter).
+            .onChange(of: fieldFocused) { _, focused in
+                if focused { beginLookup() }
+            }
+            .onChange(of: showsIndexColumn) { _, column in
+                if column { browser.endLookup() } // rotated / widened: the column takes over
             }
             .sheet(isPresented: $showIndexSheet) {
                 TopicIndexSheet(
                     query: $session.lexiconQueryField,
                     prompt: "Ir a un número (G25, H3068)…",
                     onSubmit: {
-                        session.searchLexicon(session.lexiconQueryField)
+                        submitSearch()
                         showIndexSheet = false
                     },
                     onClose: { showIndexSheet = false }
@@ -189,8 +220,62 @@ struct LexiconView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
+            // The entry stays underneath, so Cancelar comes back to where it was.
             articlePane
+                .accessibilityHidden(lookingUp)
+                .overlay {
+                    ZStack {
+                        if lookingUp {
+                            indexPane { row in
+                                browser.open(row, path: session.activeLexiconPath, store: store)
+                                fieldFocused = false
+                            }
+                            // Down to the screen's bottom edge: under the keyboard too, so the
+                            // article never shows through while the keyboard slides away.
+                            .background { themes.theme.background.ignoresSafeArea() }
+                            .scrollDismissesKeyboard(.immediately)
+                            .transition(.opacity)
+                        }
+                    }
+                    .animation(.easeInOut(duration: 0.2), value: lookingUp)
+                }
         }
+    }
+
+    // MARK: - Looking a word up from the search bar
+
+    /// The index is showing under the search bar (compact widths only).
+    private var lookingUp: Bool { browser.isLookingUp && !showsIndexColumn }
+
+    private func beginLookup() {
+        guard !showsIndexColumn else { return }
+        browser.beginLookup()
+    }
+
+    /// Back to the entry; on compact widths the keyboard goes down with the index.
+    private func leaveLookup() {
+        browser.endLookup()
+        if !showsIndexColumn { fieldFocused = false }
+    }
+
+    /// The Strong code of the entry on screen (never the half-typed field itself).
+    private var shownCode: String? {
+        if let s = session.strongCode, StrongNormalizer.looksLikeStrong(s) {
+            return StrongNormalizer.normalize(s)
+        }
+        return session.strongHits.first { StrongNormalizer.looksLikeStrong($0.strong) }
+            .map { StrongNormalizer.normalize($0.strong) }
+    }
+
+    /// Return / «Buscar» (`TopicIndexBrowser.lexiconSubmitRow`).
+    private func submitSearch() {
+        let typed = session.lexiconQueryField
+        leaveLookup()
+        if let row = browser.lexiconSubmitRow(typed, path: session.activeLexiconPath) {
+            browser.open(row, path: session.activeLexiconPath, store: store)
+            return
+        }
+        session.searchLexicon(typed)
     }
 
     @ViewBuilder

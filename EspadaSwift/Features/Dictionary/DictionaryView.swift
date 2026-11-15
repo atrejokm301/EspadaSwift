@@ -13,6 +13,7 @@ struct DictionaryView: View {
     /// What the index points at: the tapped word, or what is being typed (debounced).
     @State private var indexQuery = ""
     @State private var showIndexSheet = false
+    @FocusState private var fieldFocused: Bool
 
     /// iPad (and any regular width) shows the index beside the article; compact widths
     /// (iPhone, narrow Split View) open it as a sheet from «Índice».
@@ -43,6 +44,7 @@ struct DictionaryView: View {
                             Spacer()
                             if !showsIndexColumn {
                                 TopicIndexButton(enabled: session.activeDictionaryPath != nil) {
+                                    leaveLookup()
                                     showIndexSheet = true
                                 }
                             }
@@ -54,25 +56,46 @@ struct DictionaryView: View {
                         HStack {
                             Image(systemName: "magnifyingglass")
                                 .foregroundStyle(themes.theme.secondaryText)
-                            TextField("Palabra / tema…", text: $query)
+                            // Typing brings the index up. SwiftUI also calls this setter
+                            // with the bar's own text when the session writes a word into it
+                            // (measured: a module switch mid-lookup re-sent «Fe»), so only a
+                            // real change counts.
+                            TextField("Palabra / tema…", text: Binding(
+                                get: { query },
+                                set: { new in
+                                    let typed = new != query
+                                    query = new
+                                    if typed { beginLookup() }
+                                }
+                            ))
                                 .foregroundStyle(themes.theme.primaryText)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
-                                .onSubmit { session.searchDictionary(query) }
+                                .focused($fieldFocused)
+                                .submitLabel(.search)
+                                .onSubmit { submitSearch() }
                             if !query.isEmpty {
                                 Button {
                                     query = ""
-                                    session.clearSelection()
+                                    // While looking a word up, ⓧ only clears what was typed:
+                                    // the article underneath stays for Cancelar.
+                                    if !lookingUp { session.clearSelection() }
                                 } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .foregroundStyle(themes.theme.secondaryText)
                                 }
                             }
                             Button("Buscar") {
-                                session.searchDictionary(query)
+                                submitSearch()
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                            if lookingUp {
+                                LookupCancelButton {
+                                    leaveLookup()
+                                    query = session.selectedWord ?? "" // the word shown again
+                                }
+                            }
                         }
                         .padding(12)
                         .espadaGlassChromeBar()
@@ -84,12 +107,19 @@ struct DictionaryView: View {
                 .espadaThemedScreen()
                 .navigationTitle("Diccionarios")
                 .navigationBarTitleDisplayMode(.inline)
-            .onChange(of: session.selectedWord) { _, new in
-                if let new, !new.isEmpty {
+            .onChange(of: session.selectedWord) { old, new in
+                // A search re-spelling its own word («justificacion» → «justificación», a moment
+                // after Return) is the same word: it never overwrites a new word being typed, and
+                // a topic opened meanwhile stays open. Anything else (a tap) is a new word.
+                let respelling = session.selectionSource == .search
+                    && DictionaryTopicIndex.key(old ?? "") == DictionaryTopicIndex.key(new ?? "")
+                if let new, !new.isEmpty, !(respelling && browser.isLookingUp) {
                     query = new
                     indexQuery = new
                 }
-                browser.close()
+                if !respelling {
+                    browser.close()
+                }
             }
             .onChange(of: session.activeDictionaryPath) { _, _ in
                 // Module switch restores last query for that dictionary
@@ -97,13 +127,24 @@ struct DictionaryView: View {
                     query = w
                 }
                 browser.close()
+                leaveLookup()
             }
             .onChange(of: session.focusToken) { _, _ in
+                // A new tap or search shows its own results.
+                leaveLookup()
                 if session.focusedTab == .dictionary, let w = session.selectedWord {
                     query = w
                     indexQuery = w
                     browser.close()
                 }
+            }
+            // Going into the search bar shows the index under it (compact widths; iPad has
+            // the index column). Typing keeps it up (the field's setter).
+            .onChange(of: fieldFocused) { _, focused in
+                if focused { beginLookup() }
+            }
+            .onChange(of: showsIndexColumn) { _, column in
+                if column { browser.endLookup() } // rotated / widened: the column takes over
             }
             .task(id: "\(session.selectedWord ?? "")-\(session.activeDictionaryPath ?? "")") {
                 if query.isEmpty, let w = session.selectedWord {
@@ -122,7 +163,7 @@ struct DictionaryView: View {
             }
             .sheet(isPresented: $showIndexSheet) {
                 TopicIndexSheet(query: $query, onSubmit: {
-                    session.searchDictionary(query)
+                    submitSearch()
                     showIndexSheet = false
                 }, onClose: {
                     showIndexSheet = false
@@ -153,8 +194,52 @@ struct DictionaryView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
+            // The article stays underneath, so Cancelar comes back to where it was.
             articlePane
+                .accessibilityHidden(lookingUp)
+                .overlay {
+                    ZStack {
+                        if lookingUp {
+                            indexPane { row in
+                                browser.open(row, path: session.activeDictionaryPath, store: store)
+                                fieldFocused = false
+                            }
+                            // Down to the screen's bottom edge: under the keyboard too, so the
+                            // article never shows through while the keyboard slides away.
+                            .background { themes.theme.background.ignoresSafeArea() }
+                            .scrollDismissesKeyboard(.immediately)
+                            .transition(.opacity)
+                        }
+                    }
+                    .animation(.easeInOut(duration: 0.2), value: lookingUp)
+                }
         }
+    }
+
+    // MARK: - Looking a word up from the search bar
+
+    /// The index is showing under the search bar (compact widths only).
+    private var lookingUp: Bool { browser.isLookingUp && !showsIndexColumn }
+
+    private func beginLookup() {
+        guard !showsIndexColumn else { return }
+        browser.beginLookup()
+    }
+
+    /// Back to the article; on compact widths the keyboard goes down with the index.
+    private func leaveLookup() {
+        browser.endLookup()
+        if !showsIndexColumn { fieldFocused = false }
+    }
+
+    /// Return / «Buscar» (`TopicIndexBrowser.dictionarySubmitRow`).
+    private func submitSearch() {
+        leaveLookup()
+        if let row = browser.dictionarySubmitRow(query, path: session.activeDictionaryPath) {
+            browser.open(row, path: session.activeDictionaryPath, store: store)
+            return
+        }
+        session.searchDictionary(query)
     }
 
     @ViewBuilder

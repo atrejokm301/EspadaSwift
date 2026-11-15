@@ -175,6 +175,20 @@ final class DictionaryTopicIndexTests: XCTestCase {
         XCTAssertEqual(idx.position(of: "G26").map { idx.rows[$0.pos].topic }, "G0100", "where G26 would go")
     }
 
+    /// Kevin 2026-11-14: «los tiles que añadiste no hacen nada». The Griego / Hebreo buttons
+    /// scroll to their section's first row by that row's id (its position, an Int); a section
+    /// with the same Int id made the scroll find the section instead and nothing moved (measured
+    /// in a hosted list: H1 offset 0, H2 287 080). Section ids must never equal a row id.
+    func testSectionIdsNeverCollideWithRowIds() {
+        let idx = index(["G1", "G2", "H1", "H2", "Abreviaturas"])
+        let sections = TopicIndexSection.strongSections(idx)
+        XCTAssertEqual(sections.map(\.range.lowerBound), [0, 1, 3])
+        let rowIds = Set(idx.rows.map { AnyHashable($0.id) })
+        for section in sections {
+            XCTAssertFalse(rowIds.contains(AnyHashable(section.id)), "«\(section.title)» shares its id with a row")
+        }
+    }
+
     func testLemmaKeyedLexiconIsOneSection() {
         let idx = index(["ἀγαπάω", "ἀγάπη", "λόγος"])
         XCTAssertEqual(TopicIndexSection.strongSections(idx).map(\.title), ["Otros temas · 3"])

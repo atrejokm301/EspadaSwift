@@ -21,6 +21,11 @@ final class TopicIndexBrowser {
     /// Léxico: «Griego» / «Hebreo» runs; Diccionario: none (one «Índice · N temas» section).
     private(set) var sections: [TopicIndexSection] = []
     var browsed: Browsed?
+    /// Compact widths: the index shows right under the screen's own search bar while a word is
+    /// being looked up, so nobody has to open «Índice» to look one up (Kevin 2026-11-14). Its
+    /// own state, not the field's focus: scrolling the index hides the keyboard and a row tap
+    /// takes the focus, and neither may pull the list away under the finger.
+    private(set) var isLookingUp = false
 
     @ObservationIgnored private var requestedPath: String?
     @ObservationIgnored private var openTask: Task<Void, Never>?
@@ -68,6 +73,7 @@ final class TopicIndexBrowser {
     /// Open exactly this topic (by row, never by a new search). A held ↑/↓ key replaces the
     /// fetch in flight and waits a moment, so only the topic it stops on is read.
     func open(_ row: DictionaryTopicIndex.Row, path: String?, store: ModuleStore, settle: Bool = false) {
+        isLookingUp = false // the article of the topic takes the screen
         guard let path else { return }
         browsed = Browsed(row: row)
         openTask?.cancel()
@@ -105,6 +111,41 @@ final class TopicIndexBrowser {
         openTask?.cancel()
         openTask = nil
         browsed = nil
+    }
+
+    // MARK: Looking a word up from the search bar
+
+    /// The user went into the search bar (or typed in it).
+    func beginLookup() {
+        isLookingUp = true
+    }
+
+    /// Cancelar, Return, a new tap elsewhere, a module switch or a wider window: back to the
+    /// article.
+    func endLookup() {
+        isLookingUp = false
+    }
+
+    /// The typed word's own topic in the built index of `path`, or nil (no such topic, or the
+    /// index of that module is not built yet).
+    func exactRow(for query: String, path: String?) -> DictionaryTopicIndex.Row? {
+        index(for: path)?.exactRow(for: query)
+    }
+
+    /// Return / «Buscar» in Diccionario: the topic to open straight from the index, or nil for
+    /// the study search (which finds typed words without accents itself). Only what that search
+    /// refuses — a bare number such as a Thompson chain topic — opens from the index.
+    func dictionarySubmitRow(_ typed: String, path: String?) -> DictionaryTopicIndex.Row? {
+        StudySession.canSearchDictionary(typed) ? nil : exactRow(for: typed, path: path)
+    }
+
+    /// Return / «Buscar» in Léxico: Strong numbers go to the study search (concordance, Spanish
+    /// word, dictionary); any other text that names a topic of this lexicon whole opens that
+    /// topic — the one the index highlights (a Greek or Hebrew lemma, a word headword), which
+    /// the Strong-only search cannot show. Text that is no topic here (a Spanish word in a
+    /// Strong lexicon) goes to the study search, Spanish → Strong, as before.
+    func lexiconSubmitRow(_ typed: String, path: String?) -> DictionaryTopicIndex.Row? {
+        StudySession.isLexiconCode(typed) ? nil : exactRow(for: typed, path: path)
     }
 }
 

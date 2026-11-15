@@ -60,6 +60,21 @@ struct DictionaryTopicIndex: Sendable {
         return (lo, lo < keys.count && keys[lo] == k)
     }
 
+    /// The topic that `query` names (case, accents and spacing ignored, as the index sorts —
+    /// «justificacion» is JUSTIFICACIÓN), or nil when the index has no such topic.
+    func exactRow(for query: String) -> Row? {
+        guard let p = position(of: query), p.exact else { return nil }
+        return rows[p.pos]
+    }
+
+    /// Every topic `query` names: homographs (two «JUAN» articles) sort side by side.
+    func exactRows(for query: String) -> [Row] {
+        guard let p = position(of: query), p.exact else { return [] }
+        var end = p.pos
+        while end < keys.count, keys[end] == keys[p.pos] { end += 1 }
+        return Array(rows[p.pos..<end])
+    }
+
     private static let tagRegex = try! NSRegularExpression(pattern: "<[^>]*>")
 
     /// A topic as shown in the index: markup off, entities decoded, whitespace collapsed.
@@ -212,7 +227,10 @@ struct TopicPreview: Sendable, Hashable {
 struct TopicIndexSection: Identifiable, Hashable, Sendable {
     let title: String
     let range: Range<Int>
-    var id: Int { range.lowerBound }
+    /// Not an Int: index rows are identified by their position (an Int), and a section with the
+    /// same Int id as its first row («Hebreo» and H1 are both 5524) made «scroll to H1» find the
+    /// section instead — the Griego / Hebreo buttons moved nothing (Kevin 2026-11-14).
+    var id: String { "section-\(range.lowerBound)" }
 
     /// Strong lexicons: «Griego (G)» and «Hebreo (H)» runs, other topics between them. A
     /// module without Strong topics is one section.
