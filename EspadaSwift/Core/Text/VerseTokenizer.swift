@@ -2,7 +2,11 @@ import Foundation
 
 enum VerseTokenizer {
     /// Tokenize e-Sword scripture for tappable Spanish words + Strong chips.
-    static func tokenize(rawScripture: String, verse: Int) -> [VerseToken] {
+    ///
+    /// `titleMarks`: the text is a verse whose section titles were wrapped by
+    /// `BibleTitles.marked`. Only then are the title marks read; in any other text the same
+    /// characters are the module's own and stay ordinary text (a module cannot forge them).
+    static func tokenize(rawScripture: String, verse: Int, titleMarks: Bool = false) -> [VerseToken] {
         let marked = ESwordText.cleanToMarkers(rawScripture)
         guard !marked.isEmpty else { return [] }
 
@@ -12,9 +16,24 @@ enum VerseTokenizer {
 
         var draft: [MutableToken] = []
         var inWOC = false
+        // Section titles (`BibleTitles.marked`): their words stay in the verse's one word
+        // list, in place, and only carry which title they belong to.
+        var title: Int?
+        var titlesSeen = 0
         var i = stream.startIndex
 
         while i < stream.endIndex {
+            if titleMarks, stream[i...].hasPrefix(BibleTitles.openMark) {
+                title = titlesSeen
+                titlesSeen += 1
+                i = stream.index(i, offsetBy: BibleTitles.openMark.count)
+                continue
+            }
+            if titleMarks, stream[i...].hasPrefix(BibleTitles.closeMark) {
+                title = nil
+                i = stream.index(i, offsetBy: BibleTitles.closeMark.count)
+                continue
+            }
             if stream[i...].hasPrefix("⟦WOC⟧") {
                 inWOC = true
                 i = stream.index(i, offsetBy: 5)
@@ -29,7 +48,7 @@ enum VerseTokenizer {
                 if let end = stream[i...].range(of: "⟧") {
                     let inner = stream[stream.index(i, offsetBy: 8)..<end.lowerBound]
                     let code = String(inner).uppercased()
-                    draft.append(.init(kind: .strong, text: code, woc: inWOC, blu: false))
+                    draft.append(.init(kind: .strong, text: code, woc: inWOC, blu: false, title: title))
                     i = end.upperBound
                     continue
                 }
@@ -37,7 +56,17 @@ enum VerseTokenizer {
             if stream[i...].hasPrefix("⟦BLU:") {
                 if let end = stream[i...].range(of: "⟧") {
                     let inner = stream[stream.index(i, offsetBy: 5)..<end.lowerBound]
-                    appendWords(String(inner), woc: inWOC, blu: true, into: &draft)
+                    appendWords(String(inner), woc: inWOC, blu: true, title: title, into: &draft)
+                    i = end.upperBound
+                    continue
+                }
+            }
+            // A cross-reference inside the verse or its title («(Mr. 1.1-8)»): its text, not
+            // the marker («⟦REF:Mr 1:1-8⟧» used to be drawn as it stands).
+            if stream[i...].hasPrefix("⟦REF:") {
+                if let end = stream[i...].range(of: "⟧") {
+                    let inner = stream[stream.index(i, offsetBy: 5)..<end.lowerBound]
+                    appendWords(String(inner), woc: inWOC, blu: false, title: title, into: &draft)
                     i = end.upperBound
                     continue
                 }
@@ -49,7 +78,7 @@ enum VerseTokenizer {
                 while j < stream.endIndex && stream[j].isWhitespace {
                     j = stream.index(after: j)
                 }
-                draft.append(.init(kind: .whitespace, text: " ", woc: inWOC, blu: false))
+                draft.append(.init(kind: .whitespace, text: " ", woc: inWOC, blu: false, title: title))
                 i = j
                 continue
             }
@@ -66,16 +95,16 @@ enum VerseTokenizer {
                 }
                 let word = String(stream[i..<j])
                 if StrongNormalizer.looksLikeStrong(word) {
-                    draft.append(.init(kind: .strong, text: word.uppercased(), woc: inWOC, blu: false))
+                    draft.append(.init(kind: .strong, text: word.uppercased(), woc: inWOC, blu: false, title: title))
                 } else {
-                    draft.append(.init(kind: .word, text: word, woc: inWOC, blu: false))
+                    draft.append(.init(kind: .word, text: word, woc: inWOC, blu: false, title: title))
                 }
                 i = j
                 continue
             }
 
             // punctuation / other
-            draft.append(.init(kind: .punctuation, text: String(ch), woc: inWOC, blu: false))
+            draft.append(.init(kind: .punctuation, text: String(ch), woc: inWOC, blu: false, title: title))
             i = stream.index(after: i)
         }
 
@@ -96,6 +125,7 @@ enum VerseTokenizer {
                 strongCodes: t.linkedStrongs,
                 isWordsOfChrist: t.woc,
                 isInterlinearSpanish: t.blu,
+                titleIndex: t.title,
                 idSuffix: "\(verse)-\(idx)"
             )
         }
@@ -108,6 +138,7 @@ enum VerseTokenizer {
         var text: String
         var woc: Bool
         var blu: Bool
+        var title: Int?
         var linkedStrongs: [String] = []
     }
 
@@ -137,12 +168,12 @@ enum VerseTokenizer {
         return out
     }
 
-    private static func appendWords(_ text: String, woc: Bool, blu: Bool, into draft: inout [MutableToken]) {
+    private static func appendWords(_ text: String, woc: Bool, blu: Bool, title: Int?, into draft: inout [MutableToken]) {
         var i = text.startIndex
         while i < text.endIndex {
             let ch = text[i]
             if ch.isWhitespace {
-                draft.append(.init(kind: .whitespace, text: " ", woc: woc, blu: blu))
+                draft.append(.init(kind: .whitespace, text: " ", woc: woc, blu: blu, title: title))
                 i = text.index(after: i)
                 continue
             }
@@ -154,11 +185,11 @@ enum VerseTokenizer {
                         j = text.index(after: j)
                     } else { break }
                 }
-                draft.append(.init(kind: .word, text: String(text[i..<j]), woc: woc, blu: blu))
+                draft.append(.init(kind: .word, text: String(text[i..<j]), woc: woc, blu: blu, title: title))
                 i = j
                 continue
             }
-            draft.append(.init(kind: .punctuation, text: String(ch), woc: woc, blu: blu))
+            draft.append(.init(kind: .punctuation, text: String(ch), woc: woc, blu: blu, title: title))
             i = text.index(after: i)
         }
     }

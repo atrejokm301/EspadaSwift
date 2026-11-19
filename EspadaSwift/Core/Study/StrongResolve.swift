@@ -94,22 +94,58 @@ enum StrongResolve {
         let hasLetter = t.contains(where: \.isLetter)
         // Letter+digit combos in this app are always morph/tag noise (Spanish has no digits).
         if hasDigit && hasLetter { return true }
-        // Short all-letter morph tags after `<num>`: CK, PA, Pu, CC, PL, …
+
+        // From here on the token has no digit, so it may be a Spanish word. Measured on the
+        // interlinear and the tagged Bibles (2026-11-18): every digit-free code is plain ASCII
+        // and carries capitals a word never has — «CC», «Pu», «NPDSMN», «NCcSMN», «VqAmSM» —
+        // while the old rule also deleted «pie», «varón», «valle», «vacía», «Vamos», «vanidad»
+        // from the Bible text and refused taps on them.
+        guard t.unicodeScalars.allSatisfy({ $0.isASCII }) else { return false }
+        let capitals = t.unicodeScalars.filter { $0.value >= 0x41 && $0.value <= 0x5A }.count
+        let allCapitals = capitals == t.count
         let u = t.uppercased()
+
+        // Short all-letter morph tags after `<num>`: CK, PA, Pu, CC, PL, …
+        // «PR» and «AG» were on this list but in no module measured, while «Pr» (Proverbios)
+        // and «Ag» (Ageo) are book abbreviations: «(Pr. 8.22-31)» lost its book.
         let shortTags: Set<String> = [
-            "CK", "PA", "PU", "CC", "PL", "AG", "RB", "AC", "PC", "PD", "PF", "PG", "PI", "PO",
-            "PP", "PR", "PS", "PT", "PV", "N", "V", "A", "D", "C", "P", "R", "T", "I", "S",
+            "CK", "PA", "PU", "CC", "PL", "RB", "AC", "PC", "PD", "PF", "PG", "PI", "PO",
+            "PP", "PS", "PT", "PV", "N", "V", "A", "D", "C", "P", "R", "T", "I", "S",
             "QAL", "NIF", "PIE", "PUA", "HIF", "HOF", "HIT", "PEAL", "PAEL", "APHEL",
         ]
-        if shortTags.contains(u) { return true }
-        // Longer morph-only codes without digits (rare)
-        if u.count >= 4, u.count <= 10, u == t.uppercased() || t == t.lowercased() {
+        if shortTags.contains(u) {
+            // Two letters: «CC», «Cc», «Pu» open with a capital («pu», «pa» are transliterated
+            // words). Longer stem names are written in capitals («pie» is a foot).
+            return t.count == 2 ? (t.unicodeScalars.first.map { $0.value >= 0x41 && $0.value <= 0x5A } ?? false) : allCapitals
+        }
+        // Longer morph-only codes without digits.
+        if u.count >= 4, u.count <= 10 {
+            // No Spanish word begins like these.
             if u.hasPrefix("NP") || u.hasPrefix("NC") || u.hasPrefix("VQ") || u.hasPrefix("VT")
-                || u.hasPrefix("VP") || u.hasPrefix("VA") || u.hasPrefix("RB") || u.hasPrefix("RP") {
+                || u.hasPrefix("VP") || u.hasPrefix("RB") || u.hasPrefix("RP") {
                 return true
+            }
+            // «VA…» is also how Spanish words begin. A code is the verb tag in capitals — V,
+            // tense, voice, mood: VAAN, VAMP, VAPI — or mixed case with several capitals.
+            if u.hasPrefix("VA") {
+                if allCapitals {
+                    let voice = t.unicodeScalars.dropFirst(2).first
+                    return t.count == 4 && (voice == "A" || voice == "M" || voice == "P")
+                }
+                return capitals >= 2
             }
         }
         return false
+    }
+
+    /// A book abbreviation glued to its chapter and verse with dots — «Cr.1.1», «Dt.1.9»,
+    /// «Sal.23.1» — as the parallel passages under a section title are written
+    /// («(1 Cr.1.1–4)»). Every slot after the first is a number; a morphology tag's slots are
+    /// letters («verb.hit.impf.p2.m.pl»).
+    static func isDottedReference(_ raw: String) -> Bool {
+        let parts = raw.split(separator: ".", omittingEmptySubsequences: true)
+        guard parts.count >= 2, let head = parts.first, head.contains(where: \.isLetter) else { return false }
+        return parts.dropFirst().allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
     }
 
     /// Dotted analytical morph tags from multi-lex / morph / OSHB-style modules.
@@ -131,6 +167,8 @@ enum StrongResolve {
 
         let parts = core.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
         guard parts.count >= 3 else { return false }
+        // «Cr.1.1», «Sal.23.1»: a book and its chapter and verse, not a morphology tag.
+        guard !isDottedReference(core) else { return false }
         // No empty segments (rejects "a..b")
         guard parts.allSatisfy({ !$0.isEmpty && $0.count <= 8
             && $0.unicodeScalars.allSatisfy { CharacterSet.alphanumerics.contains($0) }

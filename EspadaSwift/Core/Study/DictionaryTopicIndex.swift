@@ -45,7 +45,7 @@ struct DictionaryTopicIndex: Sendable {
     /// Where `query` is (exact) or would go (the first topic not before it; `count` when it
     /// goes after the last one). nil for a query with nothing to sort by.
     func position(of query: String) -> (pos: Int, exact: Bool)? {
-        let k = Self.key(query)
+        let k = Self.queryKey(query)
         guard !k.isEmpty else { return nil }
         var lo = 0
         var hi = keys.count
@@ -73,6 +73,42 @@ struct DictionaryTopicIndex: Sendable {
         var end = p.pos
         while end < keys.count, keys[end] == keys[p.pos] { end += 1 }
         return Array(rows[p.pos..<end])
+    }
+
+    /// "G" / "H" when the text is a Strong's code: G26, h1254, «G 26», G00001, H1254a.
+    /// Bare numbers («26») and other prefixes (Peshito's A200001) are not
+    /// (`modules.rs` `strong_prefix`).
+    static func strongPrefix(_ text: String) -> Character? {
+        let scalars = Array(text.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars)
+        guard let first = scalars.first else { return nil }
+        let prefix: Character
+        switch first {
+        case "g", "G": prefix = "G"
+        case "h", "H": prefix = "H"
+        default: return nil
+        }
+        var i = 1
+        while i < scalars.count, scalars[i].properties.isWhitespace { i += 1 }
+        let digitsStart = i
+        while i < scalars.count, scalars[i].isASCII, scalars[i].properties.numericType == .decimal { i += 1 }
+        let digits = i - digitsStart
+        guard digits >= 1, digits <= 5 else { return nil }
+        // Nothing after the number, or exactly one ASCII letter (H1254a).
+        switch scalars.count - i {
+        case 0:
+            return prefix
+        case 1:
+            let v = scalars[i].value
+            return (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) ? prefix : nil
+        default:
+            return nil
+        }
+    }
+
+    /// The key a typed query is looked up by: «g 26» and «H 01254» are the codes G26 and
+    /// H1254, however the index spells their zeros (`modules.rs` `index_query_key`).
+    static func queryKey(_ query: String) -> String {
+        strongPrefix(query) != nil ? key(query.filter { !$0.isWhitespace }) : key(query)
     }
 
     private static let tagRegex = try! NSRegularExpression(pattern: "<[^>]*>")

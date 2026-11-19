@@ -16,6 +16,9 @@ struct VerseToken: Identifiable, Hashable, Sendable {
     let strongCodes: [String]
     let isWordsOfChrist: Bool
     let isInterlinearSpanish: Bool
+    /// Set when the token belongs to one of the verse's section titles (which one, in stored
+    /// order); nil for the verse's own text. See `BibleTitles`.
+    let titleIndex: Int?
 
     init(
         kind: TokenKind,
@@ -23,6 +26,7 @@ struct VerseToken: Identifiable, Hashable, Sendable {
         strongCodes: [String] = [],
         isWordsOfChrist: Bool = false,
         isInterlinearSpanish: Bool = false,
+        titleIndex: Int? = nil,
         idSuffix: String = UUID().uuidString
     ) {
         self.id = "\(kind.rawValue)-\(text)-\(idSuffix)"
@@ -31,11 +35,32 @@ struct VerseToken: Identifiable, Hashable, Sendable {
         self.strongCodes = strongCodes
         self.isWordsOfChrist = isWordsOfChrist
         self.isInterlinearSpanish = isInterlinearSpanish
+        self.titleIndex = titleIndex
     }
 
     var primaryStrong: String? { strongCodes.first }
 
     var isTappableWord: Bool {
         kind == .word && text.rangeOfCharacter(from: .letters) != nil
+    }
+}
+
+extension Array where Element == VerseToken {
+    /// The verse's own tokens — its section titles left out — without the spaces a removed
+    /// title leaves at either end.
+    var verseBody: [VerseToken] {
+        Self.trimmed(filter { $0.titleIndex == nil })
+    }
+
+    /// The tokens of the verse's `index`-th section title.
+    func titleTokens(_ index: Int) -> [VerseToken] {
+        Self.trimmed(filter { $0.titleIndex == index })
+    }
+
+    private static func trimmed(_ tokens: [VerseToken]) -> [VerseToken] {
+        var slice = tokens[...]
+        while slice.first?.kind == .whitespace { slice = slice.dropFirst() }
+        while slice.last?.kind == .whitespace { slice = slice.dropLast() }
+        return Array(slice)
     }
 }

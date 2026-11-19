@@ -134,9 +134,121 @@ final class ModuleTextRepairTests: XCTestCase {
         XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("tνtulo"), "título")
         XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("Mσdulo"), "Módulo")
         XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("estα"), "está")
+        // Keil-Delitzsch's German: the one letter kept beyond the Mac's table.
         XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("Sφhne"), "Söhne")
-        // Swanson G25's stored pronunciation, which the lexicon parser currently refuses
-        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("(agapaτ):"), "(agapaô):")
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("Sprichwφrter"), "Sprichwörter")
+        // Swanson G25's stored pronunciation. Romanised Greek spells omega as a macron o
+        // (2026-11-18, as on the Mac; it used to come out as the byte's own «ô»).
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("(agapaτ):"), "(agapaō):")
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("PRΣLOGO de IΤANNOU, kτmē"), "PRÓLOGO de IŌANNOU, kōmē")
+    }
+
+    // MARK: - The Mac's rule (ported 2026-11-18, `codepage_tests.rs`)
+
+    func testDamagedAccentsComeBackInEveryPosition() {
+        let cases = [
+            ("también la posiciσn", "también la posición"),
+            ("tambiιn está", "también está"),
+            ("Seסor, Aplicaciףn", "Señor, Aplicación"),
+            ("Este mσdulo no estα asociado", "Este módulo no está asociado"),
+            ("ortografםa espaρola", "ortografía española"),
+            ("los יxitos y los νdolos", "los éxitos y los ídolos"),
+        ]
+        for (damaged, repaired) in cases {
+            XCTAssertEqual(ESwordText.moduleFieldToPlain(damaged), repaired)
+        }
+    }
+
+    func testOpeningQuestionAndExclamationMarksComeBack() {
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("ιl dijo: ΏQuι es el ϊltimo?"), "él dijo: ¿Qué es el último?")
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("\u{0385}Dios con nosotros"), "¡Dios con nosotros")
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("\"ΏDσnde pasarαs"), "\"¿Dónde pasarás")
+    }
+
+    /// The capitals are stored as Hebrew points, which fuse into the previous character:
+    /// only a scalar scan sees them.
+    func testCapitalsStoredAsHebrewPointsComeBack() {
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges(" \u{05B1}ngel de Yahv\u{05D9}"), " Ángel de Yahvé")
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("a \u{05B1}talo"), "a Átalo")
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("\u{05C3}yeme, hijo m\u{05DD}o"), "Óyeme, hijo mío")
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("M\u{05B9}XICO"), "MÉXICO")
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("\u{05BD}dolo y \u{05C1}u"), "Ídolo y Ñu")
+        // How Biblia Comentada really stores them: as numeric entities.
+        XCTAssertEqual(ESwordText.moduleFieldToPlain("&#1457;ngel de Yahv&#1497;"), "Ángel de Yahvé")
+        XCTAssertEqual(ESwordText.moduleFieldToPlain("&#x05B9;xo_15:2; N&#x05EA;m_23:22"), "Éxo 15:2; Núm 23:22")
+        XCTAssertEqual(ESwordText.moduleFieldToPlain("tambi&#953;n"), "también")
+    }
+
+    func testRealGreekAndHebrewStayAsTheyAre() {
+        for text in [
+            "ἀγάπη agápe", "λόγος", "ὁ θεός", "אָב padre", "בְּרֵאשִׁית", "πνεῦμα (pneuma)",
+            "la letra ν", "α y ω", "δe 600", "parΧ",
+        ] {
+            XCTAssertEqual(ModuleTextRepair.repairCodepageWedges(text), text)
+        }
+    }
+
+    /// Letters the old iOS table rewrote and the Mac's never did: on real Biblia Comentada
+    /// text they only damaged words typed with a Greek look-alike.
+    func testLettersOutsideTheTableStay() {
+        for text in ["preeminente de Cristο", "Amοs", "(vouς, cf. 7:23", "Introducciןn", "en Βetfage", "12 Ζain"] {
+            XCTAssertEqual(ModuleTextRepair.repairCodepageWedges(text), text)
+        }
+    }
+
+    func testALookalikeStaysWhenTheTextHasItsLatinWord() {
+        let vida = "la fuente de una νida colmada; la vida eterna"
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges(vida), vida)
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("los νdolos"), "los ídolos")
+        // The vocabulary is the text as stored, compared in lower case.
+        let nahum = "Νahum el profeta; el libro de nahum"
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges(nahum), nahum)
+        // A letter with Latin before it is inside a word: never a look-alike.
+        XCTAssertEqual(ModuleTextRepair.repairCodepageWedges("paνs; pavs"), "país; pavs")
+    }
+
+    func testBibleTextKeepsItsLetters() {
+        // OGNTe+ writes the Latin «I» of its transliterations as a Greek capital iota.
+        XCTAssertEqual(ESwordText.toPlain(ESwordText.cleanToMarkers("<TF>Ιisu</Tf> <TF>Ιsaak</Tf>")), "Ιisu Ιsaak")
+        XCTAssertEqual(ESwordText.bibleFieldToPlain("tambiιn"), "tambiιn")
+        XCTAssertEqual(
+            VerseTokenizer.tokenize(rawScripture: "<TF>Ιisu</Tf> Christu", verse: 1).filter(\.isTappableWord).map(\.text),
+            ["Ιisu", "Christu"]
+        )
+        XCTAssertEqual(ESwordText.readingRuns(from: "<TF>Ιisu</Tf>").map(\.text), ["Ιisu"])
+        // The study cleaner still repairs the same text.
+        XCTAssertEqual(ESwordText.moduleFieldToPlain("Ιsaak"), "Ésaak")
+    }
+
+    /// The exemption is only for the codepage step.
+    func testBibleTextStillGetsTheOtherRepairs() {
+        let reina = ESwordText.toPlain(ESwordText.cleanToMarkers("<p>y &#xE003;ansan&#xE003;ific&oacute;lo</p>"))
+        XCTAssertTrue(reina.contains("sanctificólo"), reina)
+        XCTAssertEqual(ESwordText.bibleFieldToPlain("JosuÃ© dijo al pueblo"), "Josué dijo al pueblo")
+        XCTAssertEqual(ModuleTextRepair.sanitize("tambiιn\u{0081}", codepage: false), "tambiιn")
+        XCTAssertFalse(ModuleTextRepair.needsRepair("tambiιn", codepage: false))
+        XCTAssertTrue(ModuleTextRepair.needsRepair("tambiιn"))
+    }
+
+    func testCleanTextIsReturnedAsIs() {
+        let clean = String(repeating: "Porque de tal manera amó Dios al mundo. ", count: 2_000)
+        XCTAssertFalse(ModuleTextRepair.needsRepair(clean))
+        XCTAssertEqual(ModuleTextRepair.sanitize(clean), clean)
+        let greek = "El término ἀγάπη (agápē) y λόγος aparecen juntos."
+        XCTAssertEqual(ModuleTextRepair.sanitize(greek), greek)
+    }
+
+    /// Pronunciation, glosses and section titles come from `<span>` text, which used to skip
+    /// the repair that the article body got.
+    func testLexiconSpanTextIsRepaired() {
+        let raw = """
+        <p><span style="color:#0099CC;">κώμη</span> <span style="color:#000080;font-weight:bold;">kτmē</span></p>\
+        <p>aldea: <span style="color:#CC3333;">aldea, tambiιn poblado</span></p>
+        """
+        let article = LexiconArticle.parse(raw)
+        XCTAssertEqual(article.lemma, "κώμη", "a genuine lemma is never rewritten")
+        XCTAssertEqual(article.pronunciation, "kōmē")
+        XCTAssertEqual(article.glosses, ["aldea", "también poblado"])
     }
 
     /// Hebrew CP1255 wedges — real broken-Chávez text.

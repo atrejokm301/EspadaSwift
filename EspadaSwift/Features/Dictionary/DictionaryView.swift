@@ -309,8 +309,9 @@ struct DictionaryView: View {
                         .accessibilityLabel("Artículo del concepto, hallado por el número Strong \(code)")
                 }
             }
-            // Tappable Strong / refs inside dictionary articles
-            HTMLTextView(plain: entry.plain)
+            // Tappable Strong / refs inside dictionary articles; a combined dictionary's
+            // article is drawn one work at a time, under its title.
+            StudySectionsText(plain: entry.plain, sections: entry.sectionsCoverEntry ? entry.sections : [])
         }
         .padding(.vertical, 4)
         .listRowBackground(themes.theme.card)

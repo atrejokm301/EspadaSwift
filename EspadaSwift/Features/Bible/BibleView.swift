@@ -240,20 +240,44 @@ struct BibleView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(session.chapterVerses) { row in
-                        VerseRowView(
-                            row: row,
-                            isSelected: row.verse == session.verse,
-                            highlight: session.highlightColor(for: row.verse),
-                            tokens: row.verse == session.verse && studyMode ? session.selectedVerseTokens : nil,
-                            studyMode: studyMode && row.verse == session.verse,
-                            onSelect: {
-                                session.selectVerse(row.verse)
-                            },
-                            onHighlight: {
-                                session.selectVerse(row.verse)
-                                highlightVerse = row.verse
+                        let studied = studyMode && row.verse == session.verse
+                        // Section titles sit above their verse, outside its selection box;
+                        // the scroll anchor covers both, so a jump to the verse shows them.
+                        VStack(alignment: .leading, spacing: 0) {
+                            if !row.headings.isEmpty {
+                                VerseHeadingsView(
+                                    titles: row.headings,
+                                    verse: row.verse,
+                                    tokens: studied ? session.selectedVerseTokens : nil,
+                                    opensChapter: row.verse == session.chapterVerses.first?.verse,
+                                    onSelect: { session.selectVerse(row.verse) }
+                                )
                             }
-                        )
+                            VerseRowView(
+                                row: row,
+                                isSelected: row.verse == session.verse,
+                                highlight: session.highlightColor(for: row.verse),
+                                tokens: studied ? session.selectedVerseTokens.verseBody : nil,
+                                studyMode: studied,
+                                onSelect: {
+                                    session.selectVerse(row.verse)
+                                },
+                                onHighlight: {
+                                    session.selectVerse(row.verse)
+                                    highlightVerse = row.verse
+                                }
+                            )
+                            if !row.trailing.isEmpty {
+                                // A title the last verse carries for the next chapter.
+                                VerseHeadingsView(
+                                    titles: row.trailing,
+                                    verse: row.verse,
+                                    tokens: nil,
+                                    opensChapter: false,
+                                    onSelect: { session.selectVerse(row.verse) }
+                                )
+                            }
+                        }
                         .id(row.verse)
                     }
                 }
@@ -380,7 +404,8 @@ struct VerseRowView: View {
                     TokenFlowView(tokens: tokens, verse: row.verse)
                 } else {
                     // Global red-letter reading path (WOC from module markup)
-                    RedLetterText(raw: row.raw, plainFallback: row.plain, verseNumber: row.verse)
+                    // `body`: the verse without the section titles its cell stores.
+                    RedLetterText(raw: row.body, plainFallback: row.plain, verseNumber: row.verse, rtfCell: row.bodyIsRTF)
                 }
             }
             .contentShape(Rectangle())
@@ -411,23 +436,34 @@ struct VerseRowView: View {
 }
 
 struct TokenFlowView: View {
+    /// What the tokens are: the verse's text, or one of its section titles (drawn as a
+    /// centred heading, with the same taps).
+    enum Style {
+        case verse
+        case title
+        case minorTitle
+    }
+
     @Environment(StudySession.self) private var session
     @Environment(ThemeManager.self) private var themes
     let tokens: [VerseToken]
     let verse: Int
+    var style: Style = .verse
 
     var body: some View {
-        WrappingHStack(alignment: .leading, spacing: 3) {
-            // Same inline marker as the reading path, so switching modes does not
-            // shift the text column.
-            Text("\(verse)\u{2009}")
-                .font(BibleFont.bold(
-                    size: ReadingMetrics.verseNumberSize(fontSize: themes.bodyFontSize),
-                    family: themes.readingFontFamily
-                ))
-                .foregroundStyle(themes.theme.secondaryText)
-                .baselineOffset(themes.bodyFontSize * 0.28)
-                .accessibilityLabel("Versículo \(verse)")
+        WrappingHStack(alignment: style == .verse ? .leading : .center, spacing: 3) {
+            if style == .verse {
+                // Same inline marker as the reading path, so switching modes does not
+                // shift the text column.
+                Text("\(verse)\u{2009}")
+                    .font(BibleFont.bold(
+                        size: ReadingMetrics.verseNumberSize(fontSize: themes.bodyFontSize),
+                        family: themes.readingFontFamily
+                    ))
+                    .foregroundStyle(themes.theme.secondaryText)
+                    .baselineOffset(themes.bodyFontSize * 0.28)
+                    .accessibilityLabel("Versículo \(verse)")
+            }
 
             ForEach(tokens) { token in
                 tokenView(token)
@@ -436,20 +472,22 @@ struct TokenFlowView: View {
     }
 
     private func ink(for token: VerseToken) -> Color {
-        token.isWordsOfChrist ? themes.theme.wordsOfChrist : themes.theme.primaryText
+        if token.isWordsOfChrist { return themes.theme.wordsOfChrist }
+        return style == .minorTitle ? themes.theme.secondaryText : themes.theme.primaryText
     }
 
     /// Hebrew / Greek → Libertinus Serif only; Latin → selected reading family.
     private func tokenFont(for token: VerseToken, caption: Bool = false) -> Font {
         let size = caption
             ? max(11, themes.bodyFontSize - 4)
-            : themes.bodyFontSize
+            : VerseHeadingsView.fontSize(style, body: themes.bodyFontSize)
         if ScriptText.isPrimarilyHebrewOrGreek(token.text) {
             return BiblicalScriptFont.body(size: size)
         }
-        return caption
-            ? BibleFont.caption(size: themes.bodyFontSize, family: themes.readingFontFamily)
-            : BibleFont.body(size: size, family: themes.readingFontFamily)
+        if caption {
+            return BibleFont.caption(size: themes.bodyFontSize, family: themes.readingFontFamily)
+        }
+        return VerseHeadingsView.font(style, body: themes.bodyFontSize, family: themes.readingFontFamily)
     }
 
     @ViewBuilder
@@ -578,17 +616,38 @@ struct WrappingHStack: Layout {
         var x = bounds.minX
         var y = bounds.minY
         var rowHeight: CGFloat = 0
+        // Only a centred stack (section titles) needs to know its rows before placing them.
+        var row: [(sub: LayoutSubview, origin: CGPoint, size: CGSize)] = []
+
+        func placeRow() {
+            guard alignment == .center, !row.isEmpty else { return }
+            let used = (row.last.map { $0.origin.x + $0.size.width } ?? bounds.minX) - bounds.minX
+            let shift = max(0, (bounds.width - used) / 2)
+            for item in row {
+                item.sub.place(
+                    at: CGPoint(x: item.origin.x + shift, y: item.origin.y),
+                    proposal: ProposedViewSize(item.size)
+                )
+            }
+            row.removeAll(keepingCapacity: true)
+        }
 
         for sub in subviews {
             let size = clampedSize(of: sub, toWidth: bounds.width)
             if x + size.width > bounds.maxX, x > bounds.minX {
+                placeRow()
                 y += rowHeight + spacing
                 x = bounds.minX
                 rowHeight = 0
             }
-            sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            if alignment == .center {
+                row.append((sub, CGPoint(x: x, y: y), size))
+            } else {
+                sub.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            }
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }
+        placeRow()
     }
 }

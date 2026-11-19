@@ -136,8 +136,9 @@ struct CommentaryView: View {
                                 .padding(.vertical, 2)
                                 .background(themes.theme.card.opacity(0.9), in: Capsule())
                         }
-                        // Tappable Strong numbers + Bible refs inside commentary
-                        HTMLTextView(plain: entry.plain)
+                        // Tappable Strong numbers + Bible refs inside commentary; a combined
+                        // commentary's note is drawn one author at a time, under their title.
+                        StudySectionsText(plain: entry.plain, sections: entry.sections)
                     }
                     .padding(.vertical, 4)
                     .listRowBackground(themes.theme.card)

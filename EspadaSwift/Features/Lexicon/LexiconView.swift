@@ -17,6 +17,9 @@ struct LexiconView: View {
     @State private var indexQuery = ""
     @State private var showIndexSheet = false
     @FocusState private var fieldFocused: Bool
+    /// What the Spanish Strong dictionary says of the card's number (the «ES» line). Its
+    /// original word and pronunciation fill the card when nothing else gave them.
+    @State private var cardRenderings: StrongRenderings.Gloss?
 
     /// iPad (and any regular width) shows the index beside the entry; compact widths open it
     /// as a sheet from «Índice».
@@ -341,6 +344,10 @@ struct LexiconView: View {
                     .foregroundStyle(themes.theme.secondaryText)
                     .accessibilityLabel("Pronunciación: \(entry.pronunciation)")
             }
+            // A Strong number opened from the index: its Spanish, whatever this lexicon is.
+            if let code = TaggedTwin.normalize(entry.topic) {
+                StrongRenderingsRow(code: code, currentLexiconPath: session.activeLexiconPath)
+            }
             Divider().overlay(themes.theme.hairline)
             if entry.sections.isEmpty {
                 LinkableStudyText(plain: entry.plain) { link in
@@ -349,11 +356,17 @@ struct LexiconView: View {
             } else {
                 ForEach(Array(entry.sections.enumerated()), id: \.offset) { _, section in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(section.title.uppercased())
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(themes.theme.accent)
-                        LinkableStudyText(plain: section.plain) { link in
-                            session.openStudyLink(link)
+                        // The text before the first title has none.
+                        if !section.title.isEmpty {
+                            Text(section.title.uppercased())
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(themes.theme.accent)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        if !section.plain.isEmpty {
+                            LinkableStudyText(plain: section.plain) { link in
+                                session.openStudyLink(link)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -419,11 +432,17 @@ struct LexiconView: View {
                         // one entry — keep each publisher separate instead of one wall.
                         ForEach(Array(entry.sections.enumerated()), id: \.offset) { _, section in
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(section.title.uppercased())
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(themes.theme.accent)
-                                LinkableStudyText(plain: section.plain) { link in
-                                    session.openStudyLink(link)
+                                // The text before the first title has none.
+                                if !section.title.isEmpty {
+                                    Text(section.title.uppercased())
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(themes.theme.accent)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
+                                if !section.plain.isEmpty {
+                                    LinkableStudyText(plain: section.plain) { link in
+                                        session.openStudyLink(link)
+                                    }
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -455,6 +474,19 @@ struct LexiconView: View {
         }
     }
 
+    /// Publisher-marked RV1960 glosses of the article in use, straight from its gloss run.
+    @ViewBuilder
+    private var articleGlossChips: some View {
+        if let glosses = session.lexiconEntry?.glosses, !glosses.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("TRADUCCIÓN EN RV1960")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(themes.theme.secondaryText)
+                FlowChips(items: glosses, accent: false)
+            }
+        }
+    }
+
     /// Card: bookmark + original (left) + Spanish (right) + Strong — no guillemets «».
     @ViewBuilder
     private func spanishWordCard(ctx: LexiconStudyContext, topic: String) -> some View {
@@ -464,10 +496,16 @@ struct LexiconView: View {
         let strong = ctx.strongCode
             ?? session.strongCode
             ?? (StrongNormalizer.looksLikeStrong(topic) ? StrongNormalizer.normalize(topic) : nil)
+        // The Spanish Strong dictionary's answer for this very number, if it has arrived.
+        let renderings = cardRenderings.flatMap { gloss in
+            gloss.code == strong.flatMap(StrongRenderings.code) ? gloss : nil
+        }
         // Original script: interlinear → snippets → any lexicon module’s pre-extracted lemma
+        // → the Spanish Strong dictionary (a number typed by hand has nothing else)
         let greek = {
             var candidates = session.strongHits.map(\.greek) + ctx.originalSnippets
             if let s = session.lexiconEntry?.originalScript { candidates.append(s) }
+            if let s = renderings?.original { candidates.append(s) }
             return candidates.first(where: {
                 !$0.isEmpty
                     && !StrongResolve.isMorphologyCode($0)
@@ -487,6 +525,9 @@ struct LexiconView: View {
             }
             if let plain = session.lexiconEntry?.plain,
                let t = StrongResolve.extractTranslitFromLexiconPlain(plain) {
+                return t
+            }
+            if let t = renderings?.translit, !t.isEmpty {
                 return t
             }
             return ""
@@ -615,15 +656,19 @@ struct LexiconView: View {
                 }
             }
 
-            // Publisher-marked RV1960 glosses — how this Strong is actually rendered
-            // in Spanish across the Bible, straight from the article's gloss run.
-            if let glosses = session.lexiconEntry?.glosses, !glosses.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("TRADUCCIÓN EN RV1960")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(themes.theme.secondaryText)
-                    FlowChips(items: glosses, accent: false)
-                }
+            // How the Reina-Valera renders this Strong number, from the library's Spanish
+            // Strong dictionary whatever lexicon is in use (the «ES» line). Without one
+            // installed: the gloss run of the lexicon's own article, as before.
+            if let s = strong, !s.isEmpty {
+                StrongRenderingsRow(
+                    code: s,
+                    currentLexiconPath: session.activeLexiconPath,
+                    onResolved: { cardRenderings = $0 },
+                    fallback: { articleGlossChips },
+                    fallbackWhenNoList: true
+                )
+            } else {
+                articleGlossChips
             }
 
             if !ctx.originalSnippets.isEmpty,

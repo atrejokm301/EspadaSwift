@@ -86,6 +86,14 @@ final class TopicIndexBrowser {
             let entry = try? await store.topicEntryAsync(modulePath: path, rowid: row.rowid, prefer: prefer)
             guard let self, !Task.isCancelled, self.browsed?.row == row, self.indexPath == path else { return }
             self.browsed = Browsed(row: row, entry: entry, loaded: true)
+            // A combined module's section titles are learned once, in the background: a
+            // topic read before they were known is read again when they arrive.
+            guard let entry, !entry.titlesWereKnown,
+                  await store.learnSectionTitlesIfNeeded(modulePath: path, kind: prefer == "lexicon" ? .lexicon : .dictionary),
+                  !Task.isCancelled, self.browsed?.row == row, self.indexPath == path,
+                  let titled = try? await store.topicEntryAsync(modulePath: path, rowid: row.rowid, prefer: prefer),
+                  !Task.isCancelled, self.browsed?.row == row, self.indexPath == path else { return }
+            self.browsed = Browsed(row: row, entry: titled, loaded: true)
         }
     }
 

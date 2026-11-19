@@ -121,12 +121,14 @@ final class ModuleStore {
         /// defaulted. Old entries lack the key, so decoding throws and the whole cache is
         /// discarded — one rescan, then everything is populated again.
         /// 2: adds `health`.
+        /// 3: `encrypted` is judged by content, never by extension; the title falls back to
+        ///    `Details.Description` (legacy modules). Every module is measured again once.
         let schemaVersion: Int
         let size: UInt64
         let mtime: TimeInterval
         let info: ModuleInfo
 
-        static let currentSchemaVersion = 2
+        static let currentSchemaVersion = 3
     }
 
     var modulesDirectory: URL {
@@ -172,6 +174,7 @@ final class ModuleStore {
         // Study indexes rebuild on next use.
         StrongGlossSource.shared.clear()
         DictionaryTopicIndexCache.shared.clear()
+        clearStrongRenderingsCache()
     }
 
     /// After pressure eases (next chapter load / resume), allow a few more handles again.
@@ -454,6 +457,8 @@ final class ModuleStore {
             throw ModuleError.notFound
         }
         let db = try ModuleDatabase(path: path)
+        // Section titles this module was already seen to repeat (learned once, kept in Caches).
+        db.sectionRules = SectionTitleStore.shared.known(for: path)
         openDBs[path] = db
         openOrder.append(path)
         while openOrder.count > maxOpen {
@@ -506,27 +511,94 @@ final class ModuleStore {
             if let first = rows.first, ESwordText.looksEncrypted(first.scripture) {
                 throw ModuleError.encrypted
             }
-            // Process one verse at a time so large interlinear chapters don't peak RAM.
-            // Cap decode work: interlinear HTML can be huge; full clean of every verse
-            // was the main “version switch forever” cost.
-            return rows.map { row in
-                autoreleasepool { () -> VerseRow in
-                    let raw = row.scripture
-                    let plain: String
-                    if raw.count > 12_000 {
-                        // Keep raw for study mode / red-letter; show a truncated plain body.
-                        plain = ESwordText.toPlain(
-                            ESwordText.cleanToMarkers(String(raw.prefix(12_000)))
-                        ) + "…"
-                    } else {
-                        plain = ESwordText.toPlain(ESwordText.cleanToMarkers(raw))
-                    }
-                    return VerseRow(verse: row.verse, raw: raw, tokens: [], plain: plain)
-                }
-            }
+            return Self.verseRows(rows)
         }
         chapterCache.store(decoded, path: modulePath, book: book, chapter: chapter)
         return decoded
+    }
+
+    /// A chapter's stored cells as reading rows: each verse cleaned, its section titles cut
+    /// out of its text (`BibleTitles`) and handed to the verse they are drawn above.
+    static func verseRows(_ rows: [(verse: Int, scripture: String)]) -> [VerseRow] {
+        // Plain-text title lines are read only when few verses of the chapter open with one:
+        // a module that starts every verse on a new line has no titles there.
+        var textSpans: [Int: [BibleTitles.Span]] = [:]
+        var leads = 0
+        for (i, row) in rows.enumerated() where row.scripture.utf8.count <= 12_000 && BibleTitles.isPlainText(row.scripture) {
+            let spans = BibleTitles.find(row.scripture, textLines: true)
+            guard !spans.isEmpty else { continue }
+            textSpans[i] = spans
+            if spans.contains(where: { $0.kind != .next }) { leads += 1 }
+        }
+        let readsTextTitles = leads <= 3 || leads * 5 <= rows.count * 2
+
+        // Process one verse at a time so large interlinear chapters don't peak RAM.
+        // Cap decode work: interlinear HTML can be huge; full clean of every verse
+        // was the main “version switch forever” cost.
+        var out: [VerseRow] = rows.enumerated().map { i, row in
+            autoreleasepool { () -> VerseRow in
+                let raw = row.scripture
+                if raw.count > 12_000 {
+                    // Keep raw for study mode / red-letter; show a truncated plain body.
+                    let plain = ESwordText.toPlain(
+                        ESwordText.cleanToMarkers(String(raw.prefix(12_000)))
+                    ) + "…"
+                    return VerseRow(verse: row.verse, raw: raw, tokens: [], plain: plain)
+                }
+                let spans: [BibleTitles.Span]
+                if raw.contains(BibleTitles.openMark) || raw.contains(BibleTitles.closeMark) {
+                    // The module's own text carries the marks: never cut, never marked.
+                    spans = []
+                } else if BibleTitles.isPlainText(raw) {
+                    spans = readsTextTitles ? (textSpans[i] ?? []) : []
+                } else {
+                    spans = BibleTitles.find(raw, textLines: false)
+                }
+                guard !spans.isEmpty else {
+                    return VerseRow(
+                        verse: row.verse, raw: raw, tokens: [],
+                        plain: ESwordText.toPlain(ESwordText.cleanToMarkers(raw))
+                    )
+                }
+                let cut = BibleTitles.split(raw, spans: spans)
+                // Whether the cell is RTF is judged once, on the whole cell: cut from its
+                // title group, the verse alone may no longer look like RTF and would keep a
+                // stray control word that the whole cell loses.
+                let rtf = BibleTitles.isRTF(raw)
+                var titles: [VerseTitle] = []
+                for (k, piece) in cut.titles.enumerated() {
+                    let text = ESwordText.headingPlain(piece.raw, rtfCell: rtf)
+                    // An empty title draws nothing, but keeps its number: the tokenizer counts it.
+                    if !text.isEmpty {
+                        titles.append(VerseTitle(verse: row.verse, index: k, kind: piece.kind, plain: text))
+                    }
+                }
+                return VerseRow(
+                    verse: row.verse,
+                    raw: raw,
+                    tokens: [],
+                    plain: ESwordText.toPlain(ESwordText.cleanToMarkers(cut.body, rtfCell: rtf)),
+                    body: cut.body,
+                    bodyIsRTF: rtf,
+                    markedRaw: BibleTitles.marked(raw, spans: spans),
+                    titles: titles
+                )
+            }
+        }
+
+        // A title stored at the end of a verse belongs above the next one; the last verse's
+        // is shown after it, never dropped.
+        var carried: [VerseTitle] = []
+        for i in out.indices {
+            let own = out[i].titles
+            guard !own.isEmpty || !carried.isEmpty else { continue }
+            out[i].headings = carried + own.filter { $0.kind != .next }
+            carried = own.filter { $0.kind == .next }
+        }
+        if !carried.isEmpty, let last = out.indices.last {
+            out[last].trailing = carried
+        }
+        return out
     }
 
     func loadChapterAsync(modulePath: String, book: Int, chapter: Int) async throws -> [VerseRow] {
@@ -552,9 +624,10 @@ final class ModuleStore {
         }
     }
 
-    func tokenizeVerse(raw: String, verse: Int) -> [VerseToken] {
+    /// `titleMarks`: `raw` is a row's `markedRaw` (its section titles wrapped in marks).
+    func tokenizeVerse(raw: String, verse: Int, titleMarks: Bool = false) -> [VerseToken] {
         let clipped = raw.count > 30_000 ? String(raw.prefix(30_000)) : raw
-        return VerseTokenizer.tokenize(rawScripture: clipped, verse: verse)
+        return VerseTokenizer.tokenize(rawScripture: clipped, verse: verse, titleMarks: titleMarks)
     }
 
     /// Raw Scripture cell for one verse (tags preserved). Prefers chapter cache.
@@ -829,6 +902,84 @@ final class ModuleStore {
         try await onIOQueue { try self.withDatabase(path: modulePath) { try $0.topicEntry(rowid: rowid, prefer: prefer) } }
     }
 
+    // MARK: - Section titles of combined modules
+
+    /// Learn the module's section titles if they are not known yet (in the background, on a
+    /// connection of its own) and hand them to the open module, so what is read from now on
+    /// is cut at them. True when the module has titles at all: whoever drew an entry of it
+    /// before they were known (`titlesWereKnown == false`) reads that entry again.
+    func learnSectionTitlesIfNeeded(modulePath: String, kind: ModuleKind) async -> Bool {
+        guard let learned = await SectionTitleStore.shared.learnIfNeeded(path: modulePath, kind: kind) else { return false }
+        dbLock.withLock {
+            openDBs[modulePath]?.sectionRules = learned.rules
+        }
+        return !learned.rules.isEmpty
+    }
+
+    // MARK: - «ES» line (Strong renderings)
+
+    /// Answers already read: "path|signature|code" → the renderings, or `.some(nil)` for an
+    /// entry without a list. A failed read is never remembered.
+    private var renderingsCache: [String: StrongRenderings.Gloss?] = [:]
+    private let renderingsLock = NSLock()
+    private static let renderingsCacheLimit = 4096
+
+    func clearStrongRenderingsCache() {
+        renderingsLock.lock()
+        renderingsCache.removeAll(keepingCapacity: false)
+        renderingsLock.unlock()
+    }
+
+    /// `code`'s Reina-Valera renderings from the first of `sources` (at most 4, best first:
+    /// see `StrongRenderings.sources`) that lists them. A source that cannot be read is
+    /// skipped; when none could be read at all this throws, so the caller asks again later
+    /// instead of showing «no list».
+    func strongRenderingsAsync(code: String, sources: [ModuleInfo]) async throws -> StrongRenderings.Gloss? {
+        guard let code = StrongRenderings.code(code) else { return nil }
+        let list = Array(sources.prefix(StrongRenderings.maxSources))
+        guard !list.isEmpty else { return nil }
+        return try await onIOQueue {
+            var lastError: Error?
+            var readAny = false
+            for module in list {
+                let key = "\(module.path)|\(ModuleFileSignature.of(module.path))|\(code)"
+                self.renderingsLock.lock()
+                let cached = self.renderingsCache[key]
+                self.renderingsLock.unlock()
+                if let cached {
+                    if let gloss = cached { return gloss }
+                    readAny = true
+                    continue
+                }
+                do {
+                    let entry = try self.withDatabase(path: module.path) { try $0.strongRenderings(code: code) }
+                    let gloss = entry.map {
+                        StrongRenderings.Gloss(
+                            code: code,
+                            spanish: $0.spanish,
+                            translit: $0.translit,
+                            original: $0.original,
+                            source: module.abbreviation.trimmingCharacters(in: .whitespaces).isEmpty ? module.title : module.abbreviation,
+                            module: module.filename
+                        )
+                    }
+                    self.renderingsLock.lock()
+                    if self.renderingsCache.count >= Self.renderingsCacheLimit {
+                        self.renderingsCache.removeAll(keepingCapacity: true)
+                    }
+                    self.renderingsCache[key] = .some(gloss)
+                    self.renderingsLock.unlock()
+                    if let gloss { return gloss }
+                    readAny = true
+                } catch {
+                    lastError = error // missing or busy now: not remembered
+                }
+            }
+            if let lastError, !readAny { throw lastError }
+            return nil
+        }
+    }
+
     func lookupLexicon(modulePath: String, strong: String) throws -> DictEntry? {
         try withDatabase(path: modulePath) { try $0.lexiconLookup(strong: strong) }
     }
@@ -961,6 +1112,11 @@ final class ModuleStore {
         }
     }
 
+    /// Catalog a folder from scratch, ignoring the meta cache (tests).
+    static func scanFresh(_ dir: URL) -> [ModuleInfo] {
+        scanDirectory(dir, cache: [:], lightweight: true)
+    }
+
     /// Catalog scan. `lightweight` skips heavy sample reads for huge files.
     private static func scanDirectory(_ dir: URL, cache: [String: CachedMeta], lightweight: Bool) -> [ModuleInfo] {
         let fm = FileManager.default
@@ -1001,7 +1157,9 @@ final class ModuleStore {
                 var abbr = (name as NSString).deletingPathExtension
                 var version = 0
                 var hasStrongs = kind == .lexicon
-                var encrypted = ModuleKind.isLegacyEncryptedExtension(ext)
+                // Judged by content alone: a legacy extension (.bblx, .cmtx, .dctx, .lexx) is
+                // plain text more often than not (70 of the 72 .bblx Bibles of the library).
+                var encrypted = false
                 var health: ModuleHealth?
 
                 // Huge files: only open Details; skip sample to avoid jetsam
@@ -1014,6 +1172,11 @@ final class ModuleStore {
                     if !details.abbreviation.isEmpty { abbr = details.abbreviation }
                     version = details.version
                     hasStrongs = hasStrongs || details.strongs
+                    // Ciphertext is judged on the bytes (at most 3 cell prefixes), whatever
+                    // the file size: the text sample below cannot tell it from UTF-16 text.
+                    if !encrypted {
+                        encrypted = (try? db.sampleCiphertext(kind: kind)) ?? false
+                    }
                     if !encrypted && !skipSample {
                         let sample = try db.sampleText(kind: kind)
                         encrypted = ESwordText.looksEncrypted(sample)

@@ -12,7 +12,12 @@ import Foundation
 /// | private-use ligature | Reina 1569, Biblia del Oso, RV1602 | `ſan\u{E003}ificólo` → `ſanctificólo` |
 /// | private-use letter | Chávez (broken copy), Keil-Delitzsch | `ling\u{F895}ística` → `lingüística` |
 /// | UTF-8 read as Latin-1 | Biblia Latinoamérica 1995 | `1CrÃ³n` → `1Crón` |
-/// | codepage wedge | Swanson, Tuggy, Multiléxico, Pikaza | `tambiιn` → `también` |
+/// | codepage wedge | Swanson, Tuggy, Multiléxico, Pikaza, Biblia Comentada | `tambiιn` → `también` |
+///
+/// The codepage repair follows the Mac's rule (`text.rs` `repair_codepage_mojibake`, ported
+/// 2026-11-18): one fixed table of letters, the opening `¿ ¡`, capitals stored as Hebrew
+/// points, a guard for Greek letters typed as Latin look-alikes, and **never on Bible text**
+/// (see `sanitize(_:codepage:)`).
 ///
 /// **Deliberately not touched** — these look wrong but are correct content:
 /// Harrison's Cyrillic schwa `ә` in `bәliyyaʿal` (phonetic transliteration), PSH2015's
@@ -32,16 +37,26 @@ enum ModuleTextRepair {
     ///
     /// Set to `false` to turn it off; the value is read at catalog-scan time too, so
     /// `ModuleHealth.severity` reports wedge damage again when disabled.
+    ///
+    /// This is the global switch. Bible text is exempt whatever its value: pass
+    /// `codepage: false` to `sanitize` instead of toggling this (it is read from background
+    /// queues).
     nonisolated(unsafe) static var repairsCodepageWedges = true
 
     // MARK: - Entry point
 
     /// Full repair pass. Cheap no-op for the 109 clean modules — one scalar scan decides.
-    static func sanitize(_ input: String) -> String {
-        guard needsRepair(input) else { return input }
+    ///
+    /// `codepage: false` is for Bible text: it keeps the private-use, mojibake and
+    /// dead-character repairs but never rewrites a Greek or Hebrew letter. A Bible may mean
+    /// the letter it stores — the OGNTe+ interlinear writes the Latin «I» of its
+    /// transliterations as a Greek Ι («Ιisu») — and no Bible in the library has this damage.
+    static func sanitize(_ input: String, codepage: Bool = true) -> String {
+        let wedges = codepage && repairsCodepageWedges
+        guard needsRepair(input, codepage: codepage) else { return input }
         var s = expandPrivateUseCharacters(input)
         s = repairMojibake(s)
-        if repairsCodepageWedges {
+        if wedges {
             s = repairCodepageWedges(s)
         }
         s = dropUnusableCharacters(s)
@@ -49,7 +64,8 @@ enum ModuleTextRepair {
     }
 
     /// Single pass deciding whether any repair could apply. Keeps the common case free.
-    static func needsRepair(_ s: String) -> Bool {
+    static func needsRepair(_ s: String, codepage: Bool = true) -> Bool {
+        let wedges = codepage && repairsCodepageWedges
         for scalar in s.unicodeScalars {
             let v = scalar.value
             if v < 0x80 { continue }
@@ -57,7 +73,7 @@ enum ModuleTextRepair {
             if (v >= 0x80 && v <= 0x9F) || v == 0xFFFD { return true }
             if (v >= 0xE000 && v <= 0xF8FF) { return true }
             if v == 0x00C2 || v == 0x00C3 || v == 0x00E2 { return true }
-            if repairsCodepageWedges, isRemappableScalar(scalar) { return true }
+            if wedges, isRemappableScalar(scalar) { return true }
         }
         return false
     }
@@ -179,18 +195,22 @@ enum ModuleTextRepair {
 
     /// Some modules were authored as Windows-1252 Spanish but written out through the
     /// Greek (CP1253) or Hebrew (CP1255) table, so every accented letter became a Greek
-    /// or Hebrew letter *at the same byte value*. Mapping each one back through its own
-    /// codepage and re-reading it as CP1252 restores the original exactly:
+    /// or Hebrew letter *at the same byte value*:
     ///
     /// ```
     /// tambiιn → también      espaρol → español      Mσdulo → Módulo
-    /// agapaτ  → agapaô       Sφhne   → Söhne        informaciףn → información
+    /// ΏQuι? → ¿Qué?          ֱngel → Ángel           informaciףn → información
     /// ```
     ///
-    /// Safety rests on adjacency, not on the character alone: only an **isolated**
-    /// non-Latin letter touching a Latin letter is rewritten. Genuine Hebrew and Greek in
-    /// these modules always appears in runs of two or more, separated from Latin text, so
-    /// a real lemma such as `ἀγάπη` or `לֵב` can never be altered.
+    /// Safety rests on adjacency, not on the character alone: only a letter with **no
+    /// neighbour of its own script**, touching a Latin letter on at least one side, is
+    /// rewritten. Genuine Hebrew and Greek always comes in runs (a Hebrew point follows its
+    /// letter), so a real lemma such as `ἀγάπη` or `לֵב` can never be altered. The scan unit
+    /// is the Unicode scalar: four of the five Hebrew capitals are combining points, which
+    /// fuse into the previous character and would be invisible to a `Character` scan.
+    ///
+    /// At a word's start a Greek letter may simply have been typed for the Latin letter it
+    /// looks like («νida» for «vida»): when the text has that Latin word, the letter stays.
     ///
     /// This does **not** rescue the broken Chávez copy: there the damage runs both ways
     /// (its Spanish became Hebrew *and* its Hebrew became Latin), which is why that module
@@ -198,41 +218,77 @@ enum ModuleTextRepair {
     static func repairCodepageWedges(_ input: String) -> String {
         guard input.unicodeScalars.contains(where: isRemappableScalar) else { return input }
 
-        let chars = Array(input)
-        var out = ""
-        out.reserveCapacity(chars.count)
+        let scalars = Array(input.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(scalars.count)
+        var vocabulary: Set<String>?
+        var changed = false
 
-        for i in chars.indices {
-            let ch = chars[i]
-            guard ch.unicodeScalars.count == 1,
-                  let scalar = ch.unicodeScalars.first,
-                  let replacement = remapTable[scalar] else {
-                out.append(ch)
+        for k in scalars.indices {
+            let c = scalars[k]
+            guard let fixed = remapTable[c] else {
+                out.append(c)
                 continue
             }
-            // Isolated? A neighbouring non-Latin letter means this is genuine script.
-            let prev = i > chars.startIndex ? chars[i - 1] : nil
-            let next = i + 1 < chars.count ? chars[i + 1] : nil
-            if let prev, isNonLatinLetter(prev) { out.append(ch); continue }
-            if let next, isNonLatinLetter(next) { out.append(ch); continue }
-            // Touching Latin text on at least one side ⇒ corrupt.
-            let touchesLatin = isLatinLetter(prev) || isLatinLetter(next)
-            out.append(touchesLatin ? replacement : ch)
+            let prev: UnicodeScalar = k > 0 ? scalars[k - 1] : " "
+            let next: UnicodeScalar = k + 1 < scalars.count ? scalars[k + 1] : " "
+            // A neighbour of the same script means this is genuine Greek / Hebrew.
+            let sameScript = isGreek(c) ? isGreek : isHebrew
+            if sameScript(prev) || sameScript(next) {
+                out.append(c)
+                continue
+            }
+            let latinBefore = isRepairLatin(prev)
+            let latinAfter = isRepairLatin(next)
+            guard latinBefore || latinAfter else {
+                out.append(c)
+                continue
+            }
+            if !latinBefore, let lookalike = latinLookalike[c] {
+                // Word-initial look-alike: «νida» stays when the text says «vida».
+                var word = String(Character(lookalike))
+                var j = k + 1
+                while j < scalars.count, isRepairLatin(scalars[j]) {
+                    word += scalars[j].properties.lowercaseMapping
+                    j += 1
+                }
+                if vocabulary == nil { vocabulary = latinWords(scalars) }
+                if vocabulary?.contains(word) == true {
+                    out.append(c)
+                    continue
+                }
+            }
+            out.append(fixed)
+            changed = true
         }
-        return out
+        return changed ? String(out) : input
     }
 
-    /// How many isolated non-Latin letters sit inside Latin words. Used for health scoring;
-    /// stricter than the repair rule (both sides must be Latin) so the score never inflates.
+    /// The lower-case Latin words of a text, as it is stored (for the look-alike check).
+    private static func latinWords(_ scalars: [UnicodeScalar]) -> Set<String> {
+        var words: Set<String> = []
+        var current = ""
+        for scalar in scalars {
+            if isRepairLatin(scalar) {
+                current += scalar.properties.lowercaseMapping
+            } else if !current.isEmpty {
+                words.insert(current)
+                current = ""
+            }
+        }
+        if !current.isEmpty { words.insert(current) }
+        return words
+    }
+
+    /// How many damaged letters sit inside Latin words. Used for health scoring; stricter
+    /// than the repair rule (both sides must be Latin) so the score never inflates.
     static func countCodepageWedges(_ input: String) -> Int {
         guard input.unicodeScalars.contains(where: isRemappableScalar) else { return 0 }
-        let chars = Array(input)
+        let scalars = Array(input.unicodeScalars)
         var count = 0
-        for i in chars.indices where i > 0 && i + 1 < chars.count {
-            guard chars[i].unicodeScalars.count == 1,
-                  let scalar = chars[i].unicodeScalars.first,
-                  remapTable[scalar] != nil else { continue }
-            if isLatinLetter(chars[i - 1]) && isLatinLetter(chars[i + 1]) {
+        for k in scalars.indices where k > 0 && k + 1 < scalars.count {
+            guard remapTable[scalars[k]] != nil else { continue }
+            if isRepairLatin(scalars[k - 1]) && isRepairLatin(scalars[k + 1]) {
                 count += 1
             }
         }
@@ -296,48 +352,99 @@ enum ModuleTextRepair {
 
     // MARK: - Tables
 
-    /// Greek (CP1253) and Hebrew (CP1255) scalars → the Windows-1252 letter that shares
-    /// their byte. Built once from the system encodings rather than hand-typed.
-    private static let remapTable: [UnicodeScalar: Character] = {
-        var map: [UnicodeScalar: Character] = [:]
+    /// Greek (CP1253) and Hebrew (CP1255) scalars → the character the Spanish text had at
+    /// that byte. The Mac's table (`unmojibake`), not the whole codepage: measured on the
+    /// library, the other letters only misfire on words a publisher typed with a Greek
+    /// look-alike («Cristο», «Amοs», «vouς», «Βetfage»).
+    ///
+    /// - `τ` is the one deliberate departure from the byte: romanised Greek spells omega
+    ///   as a macron o, and these lexicons shipped it as tau (`kτmē` → `kōmē`).
+    /// - `φ` → `ö` is kept from the earlier iOS table for Keil-Delitzsch's German
+    ///   (`Sφhne`, `Sprichwφrter`); it is not a Latin look-alike and never misfired.
+    private static let remapTable: [UnicodeScalar: UnicodeScalar] = [
+        // CP1252 byte rendered through CP1253 (Greek)
+        "\u{03B1}": "\u{00E1}", // α → á
+        "\u{03B9}": "\u{00E9}", // ι → é
+        "\u{03BD}": "\u{00ED}", // ν → í
+        "\u{03C3}": "\u{00F3}", // σ → ó
+        "\u{03CA}": "\u{00FA}", // ϊ → ú
+        "\u{03C1}": "\u{00F1}", // ρ → ñ
+        "\u{03CC}": "\u{00FC}", // ό → ü
+        "\u{0391}": "\u{00C1}", // Α → Á
+        "\u{0399}": "\u{00C9}", // Ι → É
+        "\u{039D}": "\u{00CD}", // Ν → Í
+        "\u{03A3}": "\u{00D3}", // Σ → Ó
+        "\u{03AA}": "\u{00DA}", // Ϊ → Ú
+        "\u{03A1}": "\u{00D1}", // Ρ → Ñ
+        "\u{038F}": "\u{00BF}", // Ώ → ¿
+        "\u{0385}": "\u{00A1}", // ΅ → ¡
+        "\u{03C4}": "\u{014D}", // τ → ō
+        "\u{03A4}": "\u{014C}", // Τ → Ō
+        "\u{03C6}": "\u{00F6}", // φ → ö
+        "\u{03A6}": "\u{00D6}", // Φ → Ö
+        // CP1252 byte rendered through CP1255 (Hebrew letters, then the points that stand
+        // for the capitals)
+        "\u{05D1}": "\u{00E1}", // ב → á
+        "\u{05D9}": "\u{00E9}", // י → é
+        "\u{05DD}": "\u{00ED}", // ם → í
+        "\u{05E3}": "\u{00F3}", // ף → ó
+        "\u{05EA}": "\u{00FA}", // ת → ú
+        "\u{05E1}": "\u{00F1}", // ס → ñ
+        "\u{05B1}": "\u{00C1}", // hataf segol → Á
+        "\u{05B9}": "\u{00C9}", // holam → É
+        "\u{05BD}": "\u{00CD}", // meteg → Í
+        "\u{05C3}": "\u{00D3}", // sof pasuq → Ó
+        "\u{05C1}": "\u{00D1}", // shin dot → Ñ
+    ]
 
-        func latin(_ byte: UInt8) -> Character? {
-            guard let s = String(data: Data([byte]), encoding: .windowsCP1252),
-                  let c = s.first, c.isLetter else { return nil }
-            return c
-        }
+    /// The Latin letter a Greek one is drawn like (`latin_lookalike`).
+    private static let latinLookalike: [UnicodeScalar: UnicodeScalar] = [
+        "\u{0391}": "a", // Α
+        "\u{0399}": "i", // Ι
+        "\u{039D}": "n", // Ν
+        "\u{03A1}": "p", // Ρ
+        "\u{03A4}": "t", // Τ
+        "\u{03B1}": "a", // α
+        "\u{03B9}": "i", // ι
+        "\u{03BD}": "v", // ν
+        "\u{03C1}": "p", // ρ
+    ]
 
-        // Greek: read the real CP1253 table so no byte is guessed.
-        for byte in UInt8(0x80)...UInt8(0xFF) {
-            guard let src = String(data: Data([byte]), encoding: .windowsCP1253),
-                  let scalar = src.unicodeScalars.first,
-                  scalar.value >= 0x0370, scalar.value <= 0x03FF,
-                  let dst = latin(byte) else { continue }
-            map[scalar] = dst
-        }
-
-        // Hebrew: CP1255 is not exposed by Foundation, but its letter block is linear —
-        // bytes 0xE0…0xFA map to U+05D0…U+05EA.
-        for offset in 0...(0xFA - 0xE0) {
-            let byte = UInt8(0xE0 + offset)
-            guard let scalar = UnicodeScalar(0x05D0 + UInt32(offset)),
-                  let dst = latin(byte) else { continue }
-            map[scalar] = dst
-        }
-        return map
+    /// Letters that make a neighbour "Latin text" (`is_latin_letter`): ASCII, the Spanish
+    /// accents, the grave / circumflex vowels and ç, and the macron and dotted letters of
+    /// the transliterations lexicons print beside a headword (kōmē, šālôm).
+    private static let latinExtras: Set<UnicodeScalar> = {
+        let values: [UInt32] = [
+            0x00E1, 0x00E9, 0x00ED, 0x00F3, 0x00FA, 0x00FC, 0x00F1, // á é í ó ú ü ñ
+            0x00C1, 0x00C9, 0x00CD, 0x00D3, 0x00DA, 0x00DC, 0x00D1, // Á É Í Ó Ú Ü Ñ
+            0x00E0, 0x00E8, 0x00EC, 0x00F2, 0x00F9,                 // à è ì ò ù
+            0x00E2, 0x00EA, 0x00EE, 0x00F4, 0x00FB, 0x00E7, 0x00C7, // â ê î ô û ç Ç
+            0x0101, 0x0113, 0x012B, 0x014D, 0x016B,                 // ā ē ī ō ū
+            0x0100, 0x0112, 0x012A, 0x014C, 0x016A,                 // Ā Ē Ī Ō Ū
+            0x0161, 0x0160, 0x1E25, 0x1E63, 0x1E6D,                 // š Š ḥ ṣ ṭ
+            0x0115, 0x0103, 0x014F,                                 // ĕ ă ŏ
+        ]
+        return Set(values.compactMap(UnicodeScalar.init))
     }()
 
     private static func isRemappableScalar(_ scalar: UnicodeScalar) -> Bool {
         remapTable[scalar] != nil
     }
 
-    private static func isLatinLetter(_ ch: Character?) -> Bool {
-        guard let ch, ch.isLetter else { return false }
-        return ch.unicodeScalars.allSatisfy { $0.value < 0x0370 }
+    private static func isRepairLatin(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        if v < 0x80 {
+            return (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
+        }
+        return latinExtras.contains(scalar)
     }
 
-    private static func isNonLatinLetter(_ ch: Character) -> Bool {
-        guard ch.isLetter else { return false }
-        return ch.unicodeScalars.contains { $0.value >= 0x0370 }
+    private static func isGreek(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        return (v >= 0x0370 && v <= 0x03FF) || (v >= 0x1F00 && v <= 0x1FFF)
+    }
+
+    private static func isHebrew(_ scalar: UnicodeScalar) -> Bool {
+        scalar.value >= 0x0590 && scalar.value <= 0x05FF
     }
 }

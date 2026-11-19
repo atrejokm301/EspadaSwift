@@ -134,4 +134,96 @@ final class ESwordTextTests: XCTestCase {
         XCTAssertEqual(HTMLNamedEntities.map["Tab"], "\t")
         XCTAssertGreaterThan(HTMLNamedEntities.map.count, 2000)
     }
+
+    // MARK: - RTF without a header (legacy .bblx / .cmtx; Mac `rtf_whitelist`, ported 2026-11-18)
+
+    private func assertNoRTF(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(text.contains("\\") || text.contains("{") || text.contains("}"), text, file: file, line: line)
+    }
+
+    func testHeaderlessRTFSectionTitleGroupIsCleaned() {
+        // RV1960 .bblx, Gn 1:1 and Gá 3:1: the centred title group before the verse.
+        let gen = #" \par \par {\qc \b La creación\par } En el principio creó Dios los cielos y la tierra."#
+        // (The cleaner folds line breaks into spaces; titles are cut from the raw cell elsewhere.)
+        XCTAssertEqual(ESwordText.cleanToMarkers(gen), "La creación En el principio creó Dios los cielos y la tierra.")
+        let marcos = ESwordText.cleanToMarkers(#"{\qc \b \cf1 La venida del Hijo \par (Mr. 13.24-37) \par} Entonces verán."#)
+        XCTAssertTrue(marcos.contains("La venida del Hijo") && marcos.contains("(Mr. 13.24-37)") && marcos.contains("Entonces verán."), marcos)
+        assertNoRTF(marcos)
+        assertNoRTF(ESwordText.cleanToMarkers(#"{\pard\qc Título\par} Texto del versículo."#))
+    }
+
+    func testRTFGroupsNestedColouredAndItalic() {
+        XCTAssertEqual(
+            ESwordText.cleanToMarkers(#" Y dijo Dios: Sea la luz;{\super\cf6 (A)} y fue la luz."#),
+            "Y dijo Dios: Sea la luz;(A) y fue la luz."
+        )
+        XCTAssertEqual(ESwordText.cleanToMarkers(#"{\cf6 Uno {\super\cf6 (B)} dos}"#), "Uno (B) dos")
+        let italic = ESwordText.cleanToMarkers(#"{\i línea uno; \par  línea dos.}"#)
+        XCTAssertTrue(italic.contains("línea uno;") && italic.contains("línea dos."), italic)
+        assertNoRTF(italic)
+    }
+
+    func testUnderlinedRTFReferenceBecomesALink() {
+        // Straubinger .cmtx (Mac iss12_headerless_rtf_fragment_converts).
+        let raw = #"\par {\cf2\b 1.} {\i Al principio}, como en {\cf11\ul Jua_7:50}). Cf. {\cf11\ul Pro_8:22} espa\'f1ol.\par "#
+        let marked = ESwordText.cleanToMarkers(raw)
+        XCTAssertTrue(marked.contains("⟦REF:Jua 7:50⟧"), marked)
+        XCTAssertTrue(marked.contains("⟦REF:Pro 8:22⟧"), marked)
+        XCTAssertTrue(marked.contains("español") && marked.contains("Al principio"), marked)
+        assertNoRTF(marked)
+    }
+
+    func testStrayRTFWordsInsideHTMLFields() {
+        // Mac iss24_rtf_whitelist_on_html_fields: Biblia Comentada, Strong SPA.
+        XCTAssertEqual(ESwordText.cleanToMarkers(#"derrotó a un\par destacamento"#), "derrotó a un destacamento")
+        XCTAssertEqual(ESwordText.cleanToMarkers(#"<p>\parEl hombre"#), "El hombre")
+        XCTAssertEqual(ESwordText.cleanToMarkers(#"este \'85 o:"#), "este … o:")
+        XCTAssertEqual(ESwordText.cleanToMarkers(#"x \ldblquote y\rdblquote  z"#), "x “y” z")
+    }
+
+    func testUnknownBackslashWordsAreNeverTouched() {
+        XCTAssertEqual(ESwordText.cleanToMarkers(#"\the end"#), #"\the end"#)
+        XCTAssertEqual(ESwordText.cleanToMarkers(#"..\..\cdshop \talmud \index"#), #"..\..\cdshop \talmud \index"#)
+        XCTAssertEqual(ESwordText.cleanToMarkers(#"<p>la carpeta C:\biblia\pard y \viewkind4 no son RTF aquí</p>"#),
+                       #"la carpeta C:\biblia\pard y \viewkind4 no son RTF aquí"#, "HTML fields keep their backslashes")
+        let html = #"<p>Texto <b>normal</b> sin barras.</p>"#
+        XCTAssertEqual(ESwordText.rtfFragmentToText(html), html, "no backslash, nothing to do")
+    }
+
+    func testFontTablesAreNotText() {
+        // Mac iss12_fonttbl_dropped: fragment path, then the whole-document path.
+        XCTAssertEqual(
+            ESwordText.cleanToMarkers(#"Nota {\fonttbl{\f0 Arial;}{\f1 Symbol;}}{\colortbl;\red0\green0\blue0;}{\i x} y"#),
+            "Nota x y"
+        )
+        XCTAssertEqual(ESwordText.moduleFieldToPlain(#"{\rtf1\ansi{\fonttbl{\f0 Arial;}}\f0 Hola \'e9l}"#), "Hola él")
+    }
+
+    func testManyTablesAreDroppedInOnePass() {
+        let nested = #"Antes {\fonttbl{\f0 Arial;}{\f1{\*\panose 02020603050405020304}Times;}} entre {\info{\author X}} después {\i fin}"#
+        XCTAssertEqual(ESwordText.dropRTFDestinations(nested), #"Antes  entre  después {\i fin}"#)
+        XCTAssertEqual(ESwordText.dropRTFDestinations(#"sin cierre {\fonttbl{\f0 Arial;"#), "sin cierre ", "an unclosed table takes the rest, as on the Mac")
+        let many = String(repeating: #"{\info}x"#, count: 20_000)
+        let started = Date()
+        XCTAssertEqual(ESwordText.dropRTFDestinations(many), String(repeating: "x", count: 20_000))
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+    }
+
+    func testRTFBodyWithoutHeaderLosesEveryControlWord() {
+        // LECTIO .cmtx: a document body whose header was cut off.
+        let raw = "\\viewkind4\\uc1\\pard\\ltrpar\\nowidctlpar\\cf1\\b\\f0\\fs22\\par\nMateo, 18:1-5.10 \\line\\ldblquote Sus \\'e1ngeles ven\\rdblquote .  \\line Presencia\\par\n\\par\nAutor: \\cf2\\lang1033 Padre Fidel O\\'f1oro CJM \\cf1\\lang2058\\par"
+        let marked = ESwordText.cleanToMarkers(raw)
+        assertNoRTF(marked)
+        XCTAssertTrue(marked.hasPrefix("Mateo, 18:1-5.10"), marked)
+        XCTAssertTrue(marked.contains("“Sus ángeles ven”"), marked)
+        XCTAssertTrue(marked.contains("Autor: Padre Fidel Oñoro CJM"), marked)
+    }
+
+    func testDamagedRTFKeepsTheVerse() {
+        // The two shapes left in real rows: an unclosed group and a cut-off control word.
+        let open = ESwordText.cleanToMarkers(#" \par les dijo: {\cf6 Mirad que nadie os engañe.\par "#)
+        XCTAssertEqual(open, "les dijo: Mirad que nadie os engañe.")
+        let cut = ESwordText.cleanToMarkers(#" Estos fueron los jefes de Edom.  \par \par \p"#)
+        XCTAssertEqual(cut, "Estos fueron los jefes de Edom.")
+    }
 }

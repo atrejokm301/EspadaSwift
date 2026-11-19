@@ -1580,10 +1580,23 @@ final class StudySession {
         guard let twinPath, !Task.isCancelled,
               let raw = try? await store.loadVerseRawAsync(modulePath: twinPath, book: b, chapter: c, verse: verseNumber),
               let codes = TaggedTwin.codesForTap(readingWords: readingWords, wordIndex: wordIndex, twinRaw: raw)
+                ?? Self.bodyOnlyTwinCodes(tokens: selectedVerseTokens, wordIndex: wordIndex, twinRaw: raw)
         else { return nil }
         let title = bibles.first(where: { $0.path == twinPath }).map { $0.title.isEmpty ? $0.filename : $0.title }
             ?? (twinPath as NSString).lastPathComponent
         return (codes, title)
+    }
+
+    /// Second try for a verse with section titles: when the whole verse does not line up with
+    /// the twin (a heading the twin lacks sinks a short verse under the overlap bar), align the
+    /// verse's own words alone. Only for a tap on a verse word, never on a title word.
+    static func bodyOnlyTwinCodes(tokens: [VerseToken], wordIndex: Int, twinRaw: String) -> [String]? {
+        let tappable = tokens.filter(\.isTappableWord)
+        guard wordIndex < tappable.count, tappable.contains(where: { $0.titleIndex != nil }),
+              tappable[wordIndex].titleIndex == nil else { return nil }
+        let bodyIndex = tappable[..<wordIndex].filter { $0.titleIndex == nil }.count
+        let bodyWords = tappable.filter { $0.titleIndex == nil }.map(\.text)
+        return TaggedTwin.codesForTap(readingWords: bodyWords, wordIndex: bodyIndex, twinRaw: twinRaw)
     }
 
     /// Show the twin's codes (content code first) with the interlinear's original word for the
@@ -2115,7 +2128,7 @@ final class StudySession {
             var map: [Int: String] = [:]
             for row in rows {
                 // Prefer fully cleaned plain Spanish
-                let plain = row.plain.isEmpty ? ESwordText.moduleFieldToPlain(row.raw) : row.plain
+                let plain = row.plain.isEmpty ? ESwordText.bibleFieldToPlain(row.body, rtfCell: row.bodyIsRTF) : row.plain
                 if !plain.isEmpty {
                     map[row.verse] = plain
                 }
@@ -2184,7 +2197,10 @@ final class StudySession {
             selectedVerseTokens = []
             return
         }
-        selectedVerseTokens = store.tokenizeVerse(raw: row.raw, verse: row.verse)
+        // With its section titles marked: their words stay in the verse's one word list.
+        selectedVerseTokens = store.tokenizeVerse(
+            raw: row.markedRaw ?? row.raw, verse: row.verse, titleMarks: row.markedRaw != nil
+        )
     }
 
     /// The word tap the dictionary's Strong bridge serves: the word as tapped, that tap's codes
@@ -2232,7 +2248,9 @@ final class StudySession {
     }
 
     @MainActor
-    func reloadDictionary() async {
+    /// `quietly`: the same results are being read again (their section titles arrived): the
+    /// list stays on screen instead of giving way to «Cargando…», and is replaced once.
+    func reloadDictionary(quietly: Bool = false) async {
         dictionaryLoadGeneration &+= 1
         let generation = dictionaryLoadGeneration
         guard let store, let path = activeDictionaryPath else {
@@ -2273,8 +2291,10 @@ final class StudySession {
             !Task.isCancelled && generation == dictionaryLoadGeneration && activeDictionaryPath == path
         }
 
-        isLoadingDictionary = true
-        dictionaryError = nil
+        if !quietly {
+            isLoadingDictionary = true
+            dictionaryError = nil
+        }
         defer {
             if generation == dictionaryLoadGeneration {
                 isLoadingDictionary = false
@@ -2304,7 +2324,7 @@ final class StudySession {
             let typedKey = DictionaryTopicIndex.key(primary)
             if selectionSource == .search, !typedKey.isEmpty,
                !results.contains(where: { DictionaryTopicIndex.key(DictionaryTopicIndex.displayTopic($0.topic)) == typedKey }) {
-                if !results.isEmpty {
+                if !results.isEmpty, !quietly {
                     // A first index build can take a moment: what spelling found shows now.
                     dictionaryResults = results
                     isLoadingDictionary = false
@@ -2327,7 +2347,7 @@ final class StudySession {
             // Strong bridge: no full match for the tapped word → its concept's article first
             // (amó → AMAR, creó → CREACIÓN), tagged «relacionado · G25»; the rest unchanged.
             if let bridge, !results.contains(where: { StrongBridge.isFullMatch(topic: $0.topic, word: bridge.word) }) {
-                if !results.isEmpty {
+                if !results.isEmpty, !quietly {
                     // The word's own results show now; the concept's article joins them on top.
                     dictionaryResults = results
                     isLoadingDictionary = false
@@ -2339,14 +2359,23 @@ final class StudySession {
                     results = bridged + results.filter { !topics.contains($0.topic.lowercased()) }
                 }
             }
+            // A quiet re-read that found nothing keeps what is on screen.
+            if quietly, results.isEmpty { return }
             dictionaryResults = results
             if dictionaryResults.isEmpty {
                 dictionaryError = "Sin entrada para «\(primary)». En el menú superior, el punto verde marca diccionarios con coincidencia — pruébelos, o otra forma de la palabra."
+            } else if !quietly {
+                // Read again when the titles arrive, without the loading screen (once: the
+                // quiet re-read does not ask again).
+                whenSectionTitlesAreLearned(path: path, kind: .dictionary, alreadyKnown: results.allSatisfy(\.titlesWereKnown)) { [weak self] in
+                    guard let self, generation == self.dictionaryLoadGeneration, self.activeDictionaryPath == path else { return }
+                    await self.reloadDictionary(quietly: true)
+                }
             }
         } catch is CancellationError {
             return
         } catch {
-            guard isCurrent() else { return }
+            guard isCurrent(), !quietly else { return }
             dictionaryResults = []
             dictionaryError = error.localizedDescription
         }
@@ -2500,6 +2529,15 @@ final class StudySession {
             if let entry {
                 fillSpanishAndOriginalFromLexiconEntry(entry)
             }
+            if let entry, let hitPath {
+                // A combined lexicon's section titles, the first time it is read.
+                whenSectionTitlesAreLearned(path: hitPath, kind: .lexicon, alreadyKnown: entry.titlesWereKnown) { [weak self] in
+                    guard let self, self.lexiconEntry == entry,
+                          let titled = try? await store.lookupLexiconAsync(modulePath: hitPath, strong: sq),
+                          self.lexiconEntry == entry else { return }
+                    self.lexiconEntry = titled
+                }
+            }
 
             // Bar must remain the Strong code after any fill
             setLexiconSearchToStrong(sq)
@@ -2553,6 +2591,18 @@ final class StudySession {
             lastCommentaryKey = key
             if commentaryEntries.isEmpty {
                 commentaryError = "No hay comentarios para \(locationLabel) con los filtros actuales."
+            } else {
+                // Read again in place when the titles arrive: no loading screen, same rows.
+                whenSectionTitlesAreLearned(path: path, kind: .commentary, alreadyKnown: entries.allSatisfy(\.titlesWereKnown)) { [weak self] in
+                    guard let self, self.lastCommentaryKey == key,
+                          let titled = try? await store.loadCommentaryAsync(
+                              modulePath: path,
+                              book: b, chapter: c, verse: v,
+                              verseScope: vs, chapterScope: cs, bookScope: bs
+                          ),
+                          self.lastCommentaryKey == key, !titled.isEmpty else { return }
+                    self.commentaryEntries = titled
+                }
             }
         } catch is CancellationError {
             return
@@ -2560,6 +2610,21 @@ final class StudySession {
             commentaryEntries = []
             lastCommentaryKey = nil
             commentaryError = error.localizedDescription
+        }
+    }
+
+    /// Section titles of a combined module («Diccionario Strong», «Diccionario Tuggy»…) are
+    /// learned once per module, in the background. What was read before they were known
+    /// (`alreadyKnown == false`, the entry's own `titlesWereKnown`) was drawn without them:
+    /// when they arrive — and the module has any — `redraw` reads it again. Asking the entry,
+    /// not the clock, is what keeps a title from being missed when the learning ends while
+    /// an entry is being read.
+    @MainActor
+    func whenSectionTitlesAreLearned(path: String, kind: ModuleKind, alreadyKnown: Bool, redraw: @escaping @MainActor () async -> Void) {
+        guard let store, !alreadyKnown else { return }
+        Task { @MainActor in
+            guard await store.learnSectionTitlesIfNeeded(modulePath: path, kind: kind) else { return }
+            await redraw()
         }
     }
 

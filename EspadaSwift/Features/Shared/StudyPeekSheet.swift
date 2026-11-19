@@ -65,7 +65,8 @@ struct StudyPeekSheet: View {
                                     .font(themes.footnoteFont.weight(.bold))
                                     .foregroundStyle(themes.theme.secondaryText)
                                     .frame(width: 28, alignment: .trailing)
-                                RedLetterText(raw: row.raw, plainFallback: row.plain)
+                                // The verse alone: a peek shows no section headings.
+                                RedLetterText(raw: row.body, plainFallback: row.plain, rtfCell: row.bodyIsRTF)
                             }
                         }
                     }
@@ -79,6 +80,8 @@ struct StudyPeekSheet: View {
                     Text(code)
                         .font(themes.titleFont)
                         .foregroundStyle(themes.theme.accent)
+                    // The number's Spanish, also when the lexicon in use has no entry for it.
+                    StrongRenderingsRow(code: code, currentLexiconPath: session.activeLexiconPath)
                     if let entry = strongEntry {
                         Text(entry.topic)
                             .font(themes.headlineFont)

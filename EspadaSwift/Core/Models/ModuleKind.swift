@@ -39,10 +39,6 @@ enum ModuleKind: String, Codable, CaseIterable, Identifiable, Sendable {
         default: return nil
         }
     }
-
-    static func isLegacyEncryptedExtension(_ ext: String) -> Bool {
-        ["bblx", "cmtx", "dctx", "lexx", "refx"].contains(ext.lowercased())
-    }
 }
 
 struct ModuleInfo: Identifiable, Hashable, Codable, Sendable {
@@ -90,12 +86,63 @@ struct ModuleInfo: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+/// A section title a Bible stores inside a verse's text («El pacto de Dios con Abraham»,
+/// «Salmo de David.»), cut out so it can be drawn as a heading (see `BibleTitles`).
+struct VerseTitle: Hashable, Sendable {
+    /// The verse whose cell stores it.
+    let verse: Int
+    /// Which of that verse's titles it is, in stored order — the number the tokenizer gives
+    /// the title's words (`VerseToken.titleIndex`).
+    let index: Int
+    let kind: BibleTitles.Kind
+    let plain: String
+
+    /// Drawn lighter: an italic-only title (psalm titles) or a parallel passage «(Mr. 13.24-37)».
+    var isMinor: Bool { kind == .minor || BibleTitles.isParallelPassage(plain) }
+}
+
 struct VerseRow: Identifiable, Hashable, Sendable {
     var id: Int { verse }
     let verse: Int
+    /// The whole stored cell, titles included: what the tagged twin, the interlinear and the
+    /// concordance read.
     let raw: String
     let tokens: [VerseToken]
+    /// The verse's own text, without its section titles.
     let plain: String
+    /// `raw` without its section titles (`raw` itself when it has none): what the reader draws.
+    let body: String
+    /// True when `body` was cut out of an RTF cell: the reader then cleans it as RTF even if,
+    /// without its title group, it no longer looks like RTF.
+    let bodyIsRTF: Bool
+    /// `raw` with its titles wrapped in `BibleTitles` marks, for tokenizing; nil without titles.
+    let markedRaw: String?
+    /// The titles this verse stores, in order.
+    let titles: [VerseTitle]
+    /// Drawn above this verse: the verse before's `next` titles, then its own.
+    var headings: [VerseTitle] = []
+    /// Drawn after this verse: its own `next` titles, when it is the chapter's last verse.
+    var trailing: [VerseTitle] = []
+
+    init(
+        verse: Int,
+        raw: String,
+        tokens: [VerseToken],
+        plain: String,
+        body: String? = nil,
+        bodyIsRTF: Bool = false,
+        markedRaw: String? = nil,
+        titles: [VerseTitle] = []
+    ) {
+        self.verse = verse
+        self.raw = raw
+        self.tokens = tokens
+        self.plain = plain
+        self.body = body ?? raw
+        self.bodyIsRTF = bodyIsRTF
+        self.markedRaw = markedRaw
+        self.titles = titles
+    }
 }
 
 struct StudyEntry: Identifiable, Hashable, Sendable {
@@ -104,13 +151,25 @@ struct StudyEntry: Identifiable, Hashable, Sendable {
     let label: String
     let plain: String
     let html: String
+    /// The note cut at its section titles, when the commentary is a combined work whose
+    /// titles were learned (a Catena's «San Agustín, de sermone Domini»); empty otherwise.
+    let sections: [LexiconArticle.Section]
+    /// True when the module's section titles were already learned when this note was read
+    /// (whether or not it has any): a note read before that is read again when they arrive.
+    let titlesWereKnown: Bool
 
-    init(scope: String, label: String, plain: String, html: String) {
+    init(
+        scope: String, label: String, plain: String, html: String,
+        sections: [LexiconArticle.Section] = [],
+        titlesWereKnown: Bool = false
+    ) {
         self.id = "\(scope)-\(label)-\(plain.hashValue)"
         self.scope = scope
         self.label = label
         self.plain = plain
         self.html = html
+        self.sections = sections
+        self.titlesWereKnown = titlesWereKnown
     }
 }
 
@@ -127,6 +186,12 @@ struct DictEntry: Identifiable, Hashable, Sendable {
     let glosses: [String]
     /// Publisher sections when one entry compiles several dictionaries (Multiléxico).
     let sections: [LexiconArticle.Section]
+    /// True when `sections` hold the whole entry (cut at the module's learned titles), so a
+    /// view may draw them instead of `plain` without losing text.
+    let sectionsCoverEntry: Bool
+    /// True when the module's section titles were already learned when this entry was read
+    /// (whether or not it has any): an entry read before that is read again when they arrive.
+    let titlesWereKnown: Bool
     /// Other Strong codes this article cross-references.
     let strongRefs: [String]
     /// Set when the Strong bridge found this concept article through the tapped word's Strong
@@ -141,6 +206,8 @@ struct DictEntry: Identifiable, Hashable, Sendable {
         pronunciation: String = "",
         glosses: [String] = [],
         sections: [LexiconArticle.Section] = [],
+        sectionsCoverEntry: Bool = false,
+        titlesWereKnown: Bool = false,
         strongRefs: [String] = []
     ) {
         self.topic = topic
@@ -150,6 +217,8 @@ struct DictEntry: Identifiable, Hashable, Sendable {
         self.pronunciation = pronunciation
         self.glosses = glosses
         self.sections = sections
+        self.sectionsCoverEntry = sectionsCoverEntry
+        self.titlesWereKnown = titlesWereKnown
         self.strongRefs = strongRefs
     }
 }

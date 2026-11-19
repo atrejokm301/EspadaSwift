@@ -11,6 +11,7 @@
 		02A617CEBC562BBEBAE795B2 /* StrongIndexTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6679C9502695610AB6DF25A0 /* StrongIndexTests.swift */; };
 		02D8E72E4C4CCAEFF3017F4E /* StrongBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39BBCCC0835CAC6916AC2E4F /* StrongBridgeTests.swift */; };
 		038DAE834F1115418267F63B /* QueryNormalizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E6E2054B943A9397B7FA782 /* QueryNormalizerTests.swift */; };
+		04596C731F4CCAB08F881C69 /* LegacyModuleProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2651A0B5F682010C726303DF /* LegacyModuleProbeTests.swift */; };
 		07D441F3CBE6C5FED86DC9F9 /* HTMLNamedEntities.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5762B7C7B6DDF417868C7DB5 /* HTMLNamedEntities.swift */; };
 		0AB9C0221FACEC8830E8A147 /* ChapterSwipeMorph.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE9D745D3DE2347B65A5F1BA /* ChapterSwipeMorph.swift */; };
 		0B4DD6B388D71F475EC049BC /* ChapterCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97F13446B56C95A3B1042660 /* ChapterCacheTests.swift */; };
@@ -18,6 +19,7 @@
 		0FFAAEF818E72DC7AEDDD6A1 /* TaggedTwinProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4F5AED6B43834B396B3C619 /* TaggedTwinProbeTests.swift */; };
 		115E1340E22EAEBAC98C7F0E /* CrossReferenceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 855217C3BD299AD2F49C0574 /* CrossReferenceSheet.swift */; };
 		182DAD652BB4964F84200A38 /* AppTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 981A74BC5AA89617246B7E40 /* AppTheme.swift */; };
+		1937C9D1AB6371F161C3192C /* StrongRenderingsRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13475FFB63051E266E8DEDDC /* StrongRenderingsRow.swift */; };
 		1D1477F7020544B9ED402996 /* PassagePickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DE61BB1C67B2230EE814E7D /* PassagePickerView.swift */; };
 		1E91331B3DE7D58C16E8F6ED /* ReferenceLanguageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A57DDCC37142DD54A366EE6 /* ReferenceLanguageTests.swift */; };
 		1FD4B042DA29F34FCE5D4601 /* ModulePositionMemory.swift in Sources */ = {isa = PBXBuildFile; fileRef = C547EEB6E305081AE7583049 /* ModulePositionMemory.swift */; };
@@ -32,6 +34,7 @@
 		3440F42D4C130A8F44B71FFA /* StudyPeekSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C30F360222839FCA50AD92 /* StudyPeekSheet.swift */; };
 		34BF28C3932318A7BE519864 /* ChromeScrollController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18D924E293AB7100FC2D697A /* ChromeScrollController.swift */; };
 		36BED10E61EAE1AB1BD76283 /* VerseNumberGutterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A978566012BD4FF28B7D32D /* VerseNumberGutterTests.swift */; };
+		3715775D14777071F4095DB5 /* StrongRenderings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84F467E1AE7D535661DF52E4 /* StrongRenderings.swift */; };
 		3D85FE0B925D6D35B033F31F /* VerseTokenizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B41F737AA8076FA87BF9479D /* VerseTokenizer.swift */; };
 		3F120ABFEE71E0F86722D20E /* BibleFont.swift in Sources */ = {isa = PBXBuildFile; fileRef = F445911769FFAE876F39A862 /* BibleFont.swift */; };
 		4007146465EE6546DA5E2A19 /* ReadingFrameRateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B2A055F4AF67001DAAC74F /* ReadingFrameRateTests.swift */; };
@@ -41,11 +44,16 @@
 		4E14920813C67AB28FAAAD3D /* TopicIndexBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA068133C0E3EC5DBD958FB0 /* TopicIndexBrowser.swift */; };
 		53C0ABA951877131DC1CEB9F /* StudyContextCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DCC9099B828B35B97D79591 /* StudyContextCard.swift */; };
 		5C0994CDD42585B095E3DA2A /* HighlightSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15CB5C90612F384E495A3287 /* HighlightSheet.swift */; };
+		5D719494518F2602B13D7D22 /* StudySectionsText.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3638B18180A8A93A920C868 /* StudySectionsText.swift */; };
 		6122DE4B2EF30031066DA12A /* EspadaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4475511CA028445245C668CD /* EspadaApp.swift */; };
+		6132F1DF7A3746FAD75D9F54 /* BibleTitles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56C9A25214C02CE5356707F0 /* BibleTitles.swift */; };
 		620C9E858BE28E52AE9F089B /* ESwordText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 547892F52865CC8007C6A932 /* ESwordText.swift */; };
+		67F3B19A3255A86D3A634FE2 /* StrongRenderingsLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57F0868B459ED498201D6D87 /* StrongRenderingsLookupTests.swift */; };
 		68C9D0F61FBFB0465B2591EB /* StudySessionVersionSwitchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EA4940EDE9F4D3D36A6E76F /* StudySessionVersionSwitchTests.swift */; };
 		6AB2C9AE8CCE895E7422E233 /* StrongResolve.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79C956DC9D19C9E35942DEFC /* StrongResolve.swift */; };
 		6B6C2D396AD5DCBE91E35B42 /* ChapterCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF9C557BFA7399F1BD2F0763 /* ChapterCache.swift */; };
+		6B75B8B46559DA6A6122505C /* SectionTitleProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0B22E4DF1DF412F3431C1377 /* SectionTitleProbeTests.swift */; };
+		6BC6BFE98D2288B2252414E5 /* MorphologyNoiseTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3000AC72701D0B9BD8222896 /* MorphologyNoiseTests.swift */; };
 		6EC2CCBE43FABF053073B4C9 /* TopicIndexBrowserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0B4C469F848C353E49B479B /* TopicIndexBrowserTests.swift */; };
 		6FEEFC02469FA805F094B722 /* ConcordanceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DC71948D44ACEBD9B6E1D15 /* ConcordanceSheet.swift */; };
 		7570E6E2CE626622405F295B /* CommentaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8026CB0CC23D6D9957F325BC /* CommentaryView.swift */; };
@@ -53,37 +61,46 @@
 		771301725F95904507704A6E /* StrongResolveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DAE18A20F03630AA4293D44 /* StrongResolveTests.swift */; };
 		7853B8CFF39335B939AD697C /* ReferenceLanguageProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B8F82EA82A3F0C6B4E14FFA /* ReferenceLanguageProbeTests.swift */; };
 		7A2ED8F1848E554E9E21569C /* LexiconArticle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21032E45DC9134136A9A396A /* LexiconArticle.swift */; };
+		7B7D00130B786177A0CAB364 /* VerseHeadingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBE1CC8361EFBAB68A8ADFB8 /* VerseHeadingsView.swift */; };
 		7F2ECFD0DAEF88047CFE2247 /* ModulePickerMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27BA6BEFCE65ECA4679B8A79 /* ModulePickerMenu.swift */; };
 		7F971452F85A2341E1464D22 /* ModuleDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 959F602FD3CFDD0B95FA0F73 /* ModuleDatabase.swift */; };
+		815435E0D8747FBF0DD5F1D1 /* StrongRenderingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEC6B1E51C106B476EA6E978 /* StrongRenderingsTests.swift */; };
 		81A287ECC34901114FD77B5C /* StrongNormalizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFE84F86E529DD5EA2F6973F /* StrongNormalizer.swift */; };
 		82304D058B4D8EF37F54477D /* StudySession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3680279C84BABD6BC0BFFDCA /* StudySession.swift */; };
 		82CB2611179D6E9EF9E9B7B1 /* SearchBarLookupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 138E9F1C93078135EA52A96D /* SearchBarLookupTests.swift */; };
 		831F6C906FA20D8BC1E8515C /* BibleBookAliasTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 609EDBBED16D5060740A9800 /* BibleBookAliasTests.swift */; };
 		8440CD477FC0021CE83EB4EB /* EspadaGlassTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD38297BDF0113F95972C7D /* EspadaGlassTests.swift */; };
+		84BB4A7CA130F1D7413DDFC5 /* ESwordText+RTF.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87929815E46A14C8FDE3C2DD /* ESwordText+RTF.swift */; };
 		88AB7108A4ABCBB13C9FD58C /* TopicIndexViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7A5026E8021DBCB4667C9E3 /* TopicIndexViews.swift */; };
 		8B44ABCFA8224B54F30B21F7 /* TaggedTwinTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76E4B0EF314DAC0B8ABE7CDB /* TaggedTwinTests.swift */; };
 		8BC12979C83BD1C2D83B156A /* ModuleTextRepairTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67B611166110BF06C2AB38A7 /* ModuleTextRepairTests.swift */; };
 		8BF9B5414D69C1DFF5774555 /* LaunchProfiler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 591D1D2436B09A50465A280F /* LaunchProfiler.swift */; };
 		8D05D4FF8D0D8AC377D3FEDD /* BibleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C0FE923BCA5C021619624B6 /* BibleView.swift */; };
+		91E89196947FA1215AE2989C /* BibleTitlesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A3A0375A4CB85DEAEAC2790 /* BibleTitlesTests.swift */; };
 		9344DC52AC04CBE00260563D /* ESwordTextTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B62626E46D88EF30217DBDB3 /* ESwordTextTests.swift */; };
 		9600DA2BBD5A1A3213B7FC6F /* ModuleStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47C9699F7B5E06C681832453 /* ModuleStore.swift */; };
 		988398A9DE80AF09E2D59723 /* DocumentImportPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 443CB1FD40E5AE18C389FCBF /* DocumentImportPicker.swift */; };
 		991090E4962D52CFCC8D1110 /* StudyLinkParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3879FF81AEC26E13DA2A233 /* StudyLinkParserTests.swift */; };
+		996664F594B867B8A3FAEA3A /* SectionTitleRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = C23CF3BCA87C422DC221F360 /* SectionTitleRules.swift */; };
 		9A23E332682E273AB4704576 /* StrongBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BD80B7F351BEA722EA4D8A5 /* StrongBridge.swift */; };
 		9A4E1D86B6534A244937CEA5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F21192A0C9CAB002833F6D83 /* Assets.xcassets */; };
+		9BBEA3C091B5745D5B8AFF1F /* LegacyModuleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8477A05F158008706BA4F7F /* LegacyModuleTests.swift */; };
 		9DA52D4DD613A3D6FEF2838C /* ContentWordPreferenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDC2052AA17A794D43DFB311 /* ContentWordPreferenceTests.swift */; };
 		9F6DC66094442C7ACD2CCB21 /* StrongNormalizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5332418274E2BCD973B9B5C5 /* StrongNormalizerTests.swift */; };
 		A13D44CD8330A516A0639DB8 /* RedLetterText.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB6C3F3E40D0D9DF4A2DF256 /* RedLetterText.swift */; };
 		AABFF9D008C5421C170D2E48 /* AppThemeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED1788995A5FDC482981889B /* AppThemeTests.swift */; };
+		AAF522AB8911F3194DD27440 /* StrongRenderingsProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B82D1F90956348B9F7706549 /* StrongRenderingsProbeTests.swift */; };
 		AC74E381969AE63F7233475B /* ChapterSwipeMorphTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB2E6B01A2F32C424463AFCE /* ChapterSwipeMorphTests.swift */; };
 		AE0A1878B60C59700FDFA7AB /* ModuleHealthTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06569343CC47DE019B8D49FE /* ModuleHealthTests.swift */; };
 		AE43B24E1254590A6F6EFC80 /* OriginalScriptLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47E60D747D0C1746EA85DACD /* OriginalScriptLinkTests.swift */; };
 		B525C83CE08B894286204AD9 /* InterlinearNotationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32B81A8959E0FC590F0796D9 /* InterlinearNotationTests.swift */; };
 		BA5964E4810AB764DAF1E51A /* LexiconArticleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08F7F4310481110DC2A88A84 /* LexiconArticleTests.swift */; };
+		C2A6357D9B6A6098033B0E9F /* SectionTitleRulesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C55E6B52781F75844EDA5228 /* SectionTitleRulesTests.swift */; };
 		C4EF8365519F6CA452AE34AD /* DictionaryTopicIndexTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20AC7E24404D44311EC8691C /* DictionaryTopicIndexTests.swift */; };
 		C89813CAB0F96CA45F8F7D73 /* ThemePickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15AE1A11ACBB80651A35FA66 /* ThemePickerView.swift */; };
 		C8F676E3FCEB96A79482DFE7 /* ReadingMetricsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FA59A1738AE8B1C9EC6B5FC /* ReadingMetricsTests.swift */; };
 		CD51FDFAD7857BDD67D6A4D5 /* RecentVersesMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0364B6F8329491F99C81B5F /* RecentVersesMenu.swift */; };
+		D40D85A1906FF6ABE7EC51A0 /* SectionTitleStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33DB0802E03552BB0FD37405 /* SectionTitleStore.swift */; };
 		D44103DFB0835B31EA5A66C2 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = 45A6B6D78431FB90E276A0D9 /* GRDB */; };
 		DCF6563634B4BE480DF65D8B /* SpanishConjugation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0429DEF441A08ABDCA8624E6 /* SpanishConjugation.swift */; };
 		E11E548698EE1E0571E585A5 /* StrongBridgeProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4313A478407E33DDDD227DAF /* StrongBridgeProbeTests.swift */; };
@@ -93,9 +110,12 @@
 		E68473548EE3D4266118C9FF /* LexiconView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A652499E65D135345A9AE1FD /* LexiconView.swift */; };
 		E8473E7A76A1F4449F68C2CA /* SpanishConjugationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E44288E8530F6603AAC052AC /* SpanishConjugationTests.swift */; };
 		EAFE2EB2C193F77F31EBEF9F /* DictionaryIndexList.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7FB561DA2A05B17C8BB8061 /* DictionaryIndexList.swift */; };
+		EB63583C6699C54F59A98A1F /* SectionTitleIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC17582ED3E9F8DB73721C70 /* SectionTitleIntegrationTests.swift */; };
+		ED0410C1AFF689E5C5ABBF74 /* BibleTitlesProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5930AA4FDFFA1C22C9A905F8 /* BibleTitlesProbeTests.swift */; };
 		EE4AACE6AD334D8A8B8FCC90 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16EE8CFBF8A8463F896E85E2 /* LibraryView.swift */; };
 		EE5420209387B5261B5FC575 /* ReadingMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DA00991AF9B64638B91615E /* ReadingMetrics.swift */; };
 		EE6C68AF0B80E38FB74347A5 /* EspadaAdaptivePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E2243F28B379AD633B50BB2 /* EspadaAdaptivePresentation.swift */; };
+		EFE9F4516F63284B5BFDF76B /* CodepageRepairProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF24CE2E3D986174ABAC4AEF /* CodepageRepairProbeTests.swift */; };
 		FA21E6B5A40B001490E4DDD9 /* ScrollLoadingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EFF58846981C225FE5F5D72 /* ScrollLoadingView.swift */; };
 		FF54BE01207A2735D5C3032D /* StrongIndex.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABA5521722B4FC442C2F3498 /* StrongIndex.swift */; };
 /* End PBXBuildFile section */
@@ -115,10 +135,12 @@
 		05D289D0D66E3920F4FBD4A4 /* CrossReferenceFilterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrossReferenceFilterTests.swift; sourceTree = "<group>"; };
 		06569343CC47DE019B8D49FE /* ModuleHealthTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModuleHealthTests.swift; sourceTree = "<group>"; };
 		08F7F4310481110DC2A88A84 /* LexiconArticleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LexiconArticleTests.swift; sourceTree = "<group>"; };
+		0B22E4DF1DF412F3431C1377 /* SectionTitleProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SectionTitleProbeTests.swift; sourceTree = "<group>"; };
 		0EA4940EDE9F4D3D36A6E76F /* StudySessionVersionSwitchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudySessionVersionSwitchTests.swift; sourceTree = "<group>"; };
 		0F0F8CB0EB039E98EA64D01E /* ModuleKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModuleKind.swift; sourceTree = "<group>"; };
 		1002E74AE1BABD02D9164454 /* RecentVersesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentVersesTests.swift; sourceTree = "<group>"; };
 		11A12A32B44322EACC2AA256 /* DictionaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictionaryView.swift; sourceTree = "<group>"; };
+		13475FFB63051E266E8DEDDC /* StrongRenderingsRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrongRenderingsRow.swift; sourceTree = "<group>"; };
 		138E9F1C93078135EA52A96D /* SearchBarLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchBarLookupTests.swift; sourceTree = "<group>"; };
 		15AE1A11ACBB80651A35FA66 /* ThemePickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemePickerView.swift; sourceTree = "<group>"; };
 		15CB5C90612F384E495A3287 /* HighlightSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighlightSheet.swift; sourceTree = "<group>"; };
@@ -131,11 +153,14 @@
 		1E2243F28B379AD633B50BB2 /* EspadaAdaptivePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EspadaAdaptivePresentation.swift; sourceTree = "<group>"; };
 		20AC7E24404D44311EC8691C /* DictionaryTopicIndexTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictionaryTopicIndexTests.swift; sourceTree = "<group>"; };
 		21032E45DC9134136A9A396A /* LexiconArticle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LexiconArticle.swift; sourceTree = "<group>"; };
+		2651A0B5F682010C726303DF /* LegacyModuleProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyModuleProbeTests.swift; sourceTree = "<group>"; };
 		27BA6BEFCE65ECA4679B8A79 /* ModulePickerMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModulePickerMenu.swift; sourceTree = "<group>"; };
 		2DCC9099B828B35B97D79591 /* StudyContextCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyContextCard.swift; sourceTree = "<group>"; };
 		2DE61BB1C67B2230EE814E7D /* PassagePickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PassagePickerView.swift; sourceTree = "<group>"; };
 		2F339264FFC0CF8F56E0EED7 /* RecentVerse.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentVerse.swift; sourceTree = "<group>"; };
+		3000AC72701D0B9BD8222896 /* MorphologyNoiseTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MorphologyNoiseTests.swift; sourceTree = "<group>"; };
 		32B81A8959E0FC590F0796D9 /* InterlinearNotationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterlinearNotationTests.swift; sourceTree = "<group>"; };
+		33DB0802E03552BB0FD37405 /* SectionTitleStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SectionTitleStore.swift; sourceTree = "<group>"; };
 		3680279C84BABD6BC0BFFDCA /* StudySession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudySession.swift; sourceTree = "<group>"; };
 		39BBCCC0835CAC6916AC2E4F /* StrongBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrongBridgeTests.swift; sourceTree = "<group>"; };
 		3BD80B7F351BEA722EA4D8A5 /* StrongBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrongBridge.swift; sourceTree = "<group>"; };
@@ -151,8 +176,12 @@
 		5332418274E2BCD973B9B5C5 /* StrongNormalizerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrongNormalizerTests.swift; sourceTree = "<group>"; };
 		547892F52865CC8007C6A932 /* ESwordText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ESwordText.swift; sourceTree = "<group>"; };
 		551372915AE0697A5C2D58A3 /* ModulePickerOrderingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModulePickerOrderingTests.swift; sourceTree = "<group>"; };
+		56C9A25214C02CE5356707F0 /* BibleTitles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BibleTitles.swift; sourceTree = "<group>"; };
 		5762B7C7B6DDF417868C7DB5 /* HTMLNamedEntities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTMLNamedEntities.swift; sourceTree = "<group>"; };
+		57F0868B459ED498201D6D87 /* StrongRenderingsLookupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrongRenderingsLookupTests.swift; sourceTree = "<group>"; };
 		591D1D2436B09A50465A280F /* LaunchProfiler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchProfiler.swift; sourceTree = "<group>"; };
+		5930AA4FDFFA1C22C9A905F8 /* BibleTitlesProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BibleTitlesProbeTests.swift; sourceTree = "<group>"; };
+		5A3A0375A4CB85DEAEAC2790 /* BibleTitlesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BibleTitlesTests.swift; sourceTree = "<group>"; };
 		5A978566012BD4FF28B7D32D /* VerseNumberGutterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VerseNumberGutterTests.swift; sourceTree = "<group>"; };
 		609EDBBED16D5060740A9800 /* BibleBookAliasTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BibleBookAliasTests.swift; sourceTree = "<group>"; };
 		617655B777F1E51BC63571A0 /* EspadaSwiftTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = EspadaSwiftTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -164,13 +193,16 @@
 		7DC71948D44ACEBD9B6E1D15 /* ConcordanceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConcordanceSheet.swift; sourceTree = "<group>"; };
 		8026CB0CC23D6D9957F325BC /* CommentaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommentaryView.swift; sourceTree = "<group>"; };
 		80DC74AEE33E697552A5E810 /* TaggedTwin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaggedTwin.swift; sourceTree = "<group>"; };
+		84F467E1AE7D535661DF52E4 /* StrongRenderings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrongRenderings.swift; sourceTree = "<group>"; };
 		855217C3BD299AD2F49C0574 /* CrossReferenceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrossReferenceSheet.swift; sourceTree = "<group>"; };
 		877867062974E73001C2EC94 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		87929815E46A14C8FDE3C2DD /* ESwordText+RTF.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ESwordText+RTF.swift"; sourceTree = "<group>"; };
 		8DAE18A20F03630AA4293D44 /* StrongResolveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrongResolveTests.swift; sourceTree = "<group>"; };
 		8E6E2054B943A9397B7FA782 /* QueryNormalizerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueryNormalizerTests.swift; sourceTree = "<group>"; };
 		959F602FD3CFDD0B95FA0F73 /* ModuleDatabase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModuleDatabase.swift; sourceTree = "<group>"; };
 		97F13446B56C95A3B1042660 /* ChapterCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterCacheTests.swift; sourceTree = "<group>"; };
 		981A74BC5AA89617246B7E40 /* AppTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTheme.swift; sourceTree = "<group>"; };
+		A3638B18180A8A93A920C868 /* StudySectionsText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudySectionsText.swift; sourceTree = "<group>"; };
 		A652499E65D135345A9AE1FD /* LexiconView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LexiconView.swift; sourceTree = "<group>"; };
 		ABA5521722B4FC442C2F3498 /* StrongIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrongIndex.swift; sourceTree = "<group>"; };
 		AE9D745D3DE2347B65A5F1BA /* ChapterSwipeMorph.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterSwipeMorph.swift; sourceTree = "<group>"; };
@@ -181,10 +213,17 @@
 		B710C638E6D41E45A95BD5D3 /* DictionaryTopicIndex.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictionaryTopicIndex.swift; sourceTree = "<group>"; };
 		B784456842BC233DBFAF7E95 /* EspadaGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EspadaGlass.swift; sourceTree = "<group>"; };
 		B7B43ABE85CAD4EB5C665B42 /* ProMotionScroll.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProMotionScroll.swift; sourceTree = "<group>"; };
+		B82D1F90956348B9F7706549 /* StrongRenderingsProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrongRenderingsProbeTests.swift; sourceTree = "<group>"; };
+		BBE1CC8361EFBAB68A8ADFB8 /* VerseHeadingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VerseHeadingsView.swift; sourceTree = "<group>"; };
+		BEC6B1E51C106B476EA6E978 /* StrongRenderingsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrongRenderingsTests.swift; sourceTree = "<group>"; };
+		BF24CE2E3D986174ABAC4AEF /* CodepageRepairProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodepageRepairProbeTests.swift; sourceTree = "<group>"; };
 		C0C30F360222839FCA50AD92 /* StudyPeekSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyPeekSheet.swift; sourceTree = "<group>"; };
+		C23CF3BCA87C422DC221F360 /* SectionTitleRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SectionTitleRules.swift; sourceTree = "<group>"; };
 		C3879FF81AEC26E13DA2A233 /* StudyLinkParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyLinkParserTests.swift; sourceTree = "<group>"; };
 		C3B2A055F4AF67001DAAC74F /* ReadingFrameRateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingFrameRateTests.swift; sourceTree = "<group>"; };
 		C547EEB6E305081AE7583049 /* ModulePositionMemory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModulePositionMemory.swift; sourceTree = "<group>"; };
+		C55E6B52781F75844EDA5228 /* SectionTitleRulesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SectionTitleRulesTests.swift; sourceTree = "<group>"; };
+		CC17582ED3E9F8DB73721C70 /* SectionTitleIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SectionTitleIntegrationTests.swift; sourceTree = "<group>"; };
 		D4F5AED6B43834B396B3C619 /* TaggedTwinProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaggedTwinProbeTests.swift; sourceTree = "<group>"; };
 		D7FB561DA2A05B17C8BB8061 /* DictionaryIndexList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictionaryIndexList.swift; sourceTree = "<group>"; };
 		DDC2052AA17A794D43DFB311 /* ContentWordPreferenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentWordPreferenceTests.swift; sourceTree = "<group>"; };
@@ -193,6 +232,7 @@
 		E5C001DA697682B45DA7749F /* StudyLinkParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudyLinkParser.swift; sourceTree = "<group>"; };
 		E7A5026E8021DBCB4667C9E3 /* TopicIndexViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopicIndexViews.swift; sourceTree = "<group>"; };
 		E83CBD221ADAB3E0B519E06D /* ModuleHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModuleHealth.swift; sourceTree = "<group>"; };
+		E8477A05F158008706BA4F7F /* LegacyModuleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyModuleTests.swift; sourceTree = "<group>"; };
 		E9F6421FDCCB2622C9A43A69 /* EspadaSwift.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = EspadaSwift.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		EA068133C0E3EC5DBD958FB0 /* TopicIndexBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopicIndexBrowser.swift; sourceTree = "<group>"; };
 		EBFA5556CF841DAE83C0D6F1 /* LexiconIndexRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LexiconIndexRow.swift; sourceTree = "<group>"; };
@@ -244,18 +284,24 @@
 			children = (
 				ED1788995A5FDC482981889B /* AppThemeTests.swift */,
 				609EDBBED16D5060740A9800 /* BibleBookAliasTests.swift */,
+				5930AA4FDFFA1C22C9A905F8 /* BibleTitlesProbeTests.swift */,
+				5A3A0375A4CB85DEAEAC2790 /* BibleTitlesTests.swift */,
 				97F13446B56C95A3B1042660 /* ChapterCacheTests.swift */,
 				FB2E6B01A2F32C424463AFCE /* ChapterSwipeMorphTests.swift */,
+				BF24CE2E3D986174ABAC4AEF /* CodepageRepairProbeTests.swift */,
 				DDC2052AA17A794D43DFB311 /* ContentWordPreferenceTests.swift */,
 				05D289D0D66E3920F4FBD4A4 /* CrossReferenceFilterTests.swift */,
 				20AC7E24404D44311EC8691C /* DictionaryTopicIndexTests.swift */,
 				FCD38297BDF0113F95972C7D /* EspadaGlassTests.swift */,
 				B62626E46D88EF30217DBDB3 /* ESwordTextTests.swift */,
 				32B81A8959E0FC590F0796D9 /* InterlinearNotationTests.swift */,
+				2651A0B5F682010C726303DF /* LegacyModuleProbeTests.swift */,
+				E8477A05F158008706BA4F7F /* LegacyModuleTests.swift */,
 				08F7F4310481110DC2A88A84 /* LexiconArticleTests.swift */,
 				06569343CC47DE019B8D49FE /* ModuleHealthTests.swift */,
 				551372915AE0697A5C2D58A3 /* ModulePickerOrderingTests.swift */,
 				67B611166110BF06C2AB38A7 /* ModuleTextRepairTests.swift */,
+				3000AC72701D0B9BD8222896 /* MorphologyNoiseTests.swift */,
 				47E60D747D0C1746EA85DACD /* OriginalScriptLinkTests.swift */,
 				8E6E2054B943A9397B7FA782 /* QueryNormalizerTests.swift */,
 				C3B2A055F4AF67001DAAC74F /* ReadingFrameRateTests.swift */,
@@ -264,11 +310,17 @@
 				1B8F82EA82A3F0C6B4E14FFA /* ReferenceLanguageProbeTests.swift */,
 				1A57DDCC37142DD54A366EE6 /* ReferenceLanguageTests.swift */,
 				138E9F1C93078135EA52A96D /* SearchBarLookupTests.swift */,
+				CC17582ED3E9F8DB73721C70 /* SectionTitleIntegrationTests.swift */,
+				0B22E4DF1DF412F3431C1377 /* SectionTitleProbeTests.swift */,
+				C55E6B52781F75844EDA5228 /* SectionTitleRulesTests.swift */,
 				E44288E8530F6603AAC052AC /* SpanishConjugationTests.swift */,
 				4313A478407E33DDDD227DAF /* StrongBridgeProbeTests.swift */,
 				39BBCCC0835CAC6916AC2E4F /* StrongBridgeTests.swift */,
 				6679C9502695610AB6DF25A0 /* StrongIndexTests.swift */,
 				5332418274E2BCD973B9B5C5 /* StrongNormalizerTests.swift */,
+				57F0868B459ED498201D6D87 /* StrongRenderingsLookupTests.swift */,
+				B82D1F90956348B9F7706549 /* StrongRenderingsProbeTests.swift */,
+				BEC6B1E51C106B476EA6E978 /* StrongRenderingsTests.swift */,
 				8DAE18A20F03630AA4293D44 /* StrongResolveTests.swift */,
 				C3879FF81AEC26E13DA2A233 /* StudyLinkParserTests.swift */,
 				0EA4940EDE9F4D3D36A6E76F /* StudySessionVersionSwitchTests.swift */,
@@ -360,6 +412,7 @@
 				2DE61BB1C67B2230EE814E7D /* PassagePickerView.swift */,
 				B0364B6F8329491F99C81B5F /* RecentVersesMenu.swift */,
 				FB6C3F3E40D0D9DF4A2DF256 /* RedLetterText.swift */,
+				BBE1CC8361EFBAB68A8ADFB8 /* VerseHeadingsView.swift */,
 			);
 			path = Bible;
 			sourceTree = "<group>";
@@ -375,10 +428,13 @@
 		84114CA9B7005D2C1D4EDCDC /* Text */ = {
 			isa = PBXGroup;
 			children = (
+				56C9A25214C02CE5356707F0 /* BibleTitles.swift */,
 				547892F52865CC8007C6A932 /* ESwordText.swift */,
+				87929815E46A14C8FDE3C2DD /* ESwordText+RTF.swift */,
 				5762B7C7B6DDF417868C7DB5 /* HTMLNamedEntities.swift */,
 				21032E45DC9134136A9A396A /* LexiconArticle.swift */,
 				7854E628C32FAFBF8F0753C6 /* ModuleTextRepair.swift */,
+				C23CF3BCA87C422DC221F360 /* SectionTitleRules.swift */,
 				0429DEF441A08ABDCA8624E6 /* SpanishConjugation.swift */,
 				DFE84F86E529DD5EA2F6973F /* StrongNormalizer.swift */,
 				E5C001DA697682B45DA7749F /* StudyLinkParser.swift */,
@@ -394,6 +450,7 @@
 				959F602FD3CFDD0B95FA0F73 /* ModuleDatabase.swift */,
 				E83CBD221ADAB3E0B519E06D /* ModuleHealth.swift */,
 				47C9699F7B5E06C681832453 /* ModuleStore.swift */,
+				33DB0802E03552BB0FD37405 /* SectionTitleStore.swift */,
 				ABA5521722B4FC442C2F3498 /* StrongIndex.swift */,
 			);
 			path = Modules;
@@ -406,8 +463,10 @@
 				1E2243F28B379AD633B50BB2 /* EspadaAdaptivePresentation.swift */,
 				27BA6BEFCE65ECA4679B8A79 /* ModulePickerMenu.swift */,
 				3EFF58846981C225FE5F5D72 /* ScrollLoadingView.swift */,
+				13475FFB63051E266E8DEDDC /* StrongRenderingsRow.swift */,
 				2DCC9099B828B35B97D79591 /* StudyContextCard.swift */,
 				C0C30F360222839FCA50AD92 /* StudyPeekSheet.swift */,
+				A3638B18180A8A93A920C868 /* StudySectionsText.swift */,
 				15AE1A11ACBB80651A35FA66 /* ThemePickerView.swift */,
 				EA068133C0E3EC5DBD958FB0 /* TopicIndexBrowser.swift */,
 				E7A5026E8021DBCB4667C9E3 /* TopicIndexViews.swift */,
@@ -432,6 +491,7 @@
 				C547EEB6E305081AE7583049 /* ModulePositionMemory.swift */,
 				2F339264FFC0CF8F56E0EED7 /* RecentVerse.swift */,
 				3BD80B7F351BEA722EA4D8A5 /* StrongBridge.swift */,
+				84F467E1AE7D535661DF52E4 /* StrongRenderings.swift */,
 				79C956DC9D19C9E35942DEFC /* StrongResolve.swift */,
 				3680279C84BABD6BC0BFFDCA /* StudySession.swift */,
 				80DC74AEE33E697552A5E810 /* TaggedTwin.swift */,
@@ -593,18 +653,24 @@
 			files = (
 				AABFF9D008C5421C170D2E48 /* AppThemeTests.swift in Sources */,
 				831F6C906FA20D8BC1E8515C /* BibleBookAliasTests.swift in Sources */,
+				ED0410C1AFF689E5C5ABBF74 /* BibleTitlesProbeTests.swift in Sources */,
+				91E89196947FA1215AE2989C /* BibleTitlesTests.swift in Sources */,
 				0B4DD6B388D71F475EC049BC /* ChapterCacheTests.swift in Sources */,
 				AC74E381969AE63F7233475B /* ChapterSwipeMorphTests.swift in Sources */,
+				EFE9F4516F63284B5BFDF76B /* CodepageRepairProbeTests.swift in Sources */,
 				9DA52D4DD613A3D6FEF2838C /* ContentWordPreferenceTests.swift in Sources */,
 				0E57EF7F2D005094FF690197 /* CrossReferenceFilterTests.swift in Sources */,
 				C4EF8365519F6CA452AE34AD /* DictionaryTopicIndexTests.swift in Sources */,
 				9344DC52AC04CBE00260563D /* ESwordTextTests.swift in Sources */,
 				8440CD477FC0021CE83EB4EB /* EspadaGlassTests.swift in Sources */,
 				B525C83CE08B894286204AD9 /* InterlinearNotationTests.swift in Sources */,
+				04596C731F4CCAB08F881C69 /* LegacyModuleProbeTests.swift in Sources */,
+				9BBEA3C091B5745D5B8AFF1F /* LegacyModuleTests.swift in Sources */,
 				BA5964E4810AB764DAF1E51A /* LexiconArticleTests.swift in Sources */,
 				AE0A1878B60C59700FDFA7AB /* ModuleHealthTests.swift in Sources */,
 				76A3DE7814FC7947603E5133 /* ModulePickerOrderingTests.swift in Sources */,
 				8BC12979C83BD1C2D83B156A /* ModuleTextRepairTests.swift in Sources */,
+				6BC6BFE98D2288B2252414E5 /* MorphologyNoiseTests.swift in Sources */,
 				AE43B24E1254590A6F6EFC80 /* OriginalScriptLinkTests.swift in Sources */,
 				038DAE834F1115418267F63B /* QueryNormalizerTests.swift in Sources */,
 				4007146465EE6546DA5E2A19 /* ReadingFrameRateTests.swift in Sources */,
@@ -613,11 +679,17 @@
 				7853B8CFF39335B939AD697C /* ReferenceLanguageProbeTests.swift in Sources */,
 				1E91331B3DE7D58C16E8F6ED /* ReferenceLanguageTests.swift in Sources */,
 				82CB2611179D6E9EF9E9B7B1 /* SearchBarLookupTests.swift in Sources */,
+				EB63583C6699C54F59A98A1F /* SectionTitleIntegrationTests.swift in Sources */,
+				6B75B8B46559DA6A6122505C /* SectionTitleProbeTests.swift in Sources */,
+				C2A6357D9B6A6098033B0E9F /* SectionTitleRulesTests.swift in Sources */,
 				E8473E7A76A1F4449F68C2CA /* SpanishConjugationTests.swift in Sources */,
 				E11E548698EE1E0571E585A5 /* StrongBridgeProbeTests.swift in Sources */,
 				02D8E72E4C4CCAEFF3017F4E /* StrongBridgeTests.swift in Sources */,
 				02A617CEBC562BBEBAE795B2 /* StrongIndexTests.swift in Sources */,
 				9F6DC66094442C7ACD2CCB21 /* StrongNormalizerTests.swift in Sources */,
+				67F3B19A3255A86D3A634FE2 /* StrongRenderingsLookupTests.swift in Sources */,
+				AAF522AB8911F3194DD27440 /* StrongRenderingsProbeTests.swift in Sources */,
+				815435E0D8747FBF0DD5F1D1 /* StrongRenderingsTests.swift in Sources */,
 				771301725F95904507704A6E /* StrongResolveTests.swift in Sources */,
 				991090E4962D52CFCC8D1110 /* StudyLinkParserTests.swift in Sources */,
 				68C9D0F61FBFB0465B2591EB /* StudySessionVersionSwitchTests.swift in Sources */,
@@ -636,6 +708,7 @@
 				182DAD652BB4964F84200A38 /* AppTheme.swift in Sources */,
 				E5207764DCC1B72C7B79D966 /* BibleBooks.swift in Sources */,
 				3F120ABFEE71E0F86722D20E /* BibleFont.swift in Sources */,
+				6132F1DF7A3746FAD75D9F54 /* BibleTitles.swift in Sources */,
 				8D05D4FF8D0D8AC377D3FEDD /* BibleView.swift in Sources */,
 				6B6C2D396AD5DCBE91E35B42 /* ChapterCache.swift in Sources */,
 				0AB9C0221FACEC8830E8A147 /* ChapterSwipeMorph.swift in Sources */,
@@ -647,6 +720,7 @@
 				437B858C8022F245A9324655 /* DictionaryTopicIndex.swift in Sources */,
 				27037B2443C32478D9D79C80 /* DictionaryView.swift in Sources */,
 				988398A9DE80AF09E2D59723 /* DocumentImportPicker.swift in Sources */,
+				84BB4A7CA130F1D7413DDFC5 /* ESwordText+RTF.swift in Sources */,
 				620C9E858BE28E52AE9F089B /* ESwordText.swift in Sources */,
 				EE6C68AF0B80E38FB74347A5 /* EspadaAdaptivePresentation.swift in Sources */,
 				6122DE4B2EF30031066DA12A /* EspadaApp.swift in Sources */,
@@ -672,19 +746,25 @@
 				CD51FDFAD7857BDD67D6A4D5 /* RecentVersesMenu.swift in Sources */,
 				A13D44CD8330A516A0639DB8 /* RedLetterText.swift in Sources */,
 				FA21E6B5A40B001490E4DDD9 /* ScrollLoadingView.swift in Sources */,
+				996664F594B867B8A3FAEA3A /* SectionTitleRules.swift in Sources */,
+				D40D85A1906FF6ABE7EC51A0 /* SectionTitleStore.swift in Sources */,
 				DCF6563634B4BE480DF65D8B /* SpanishConjugation.swift in Sources */,
 				9A23E332682E273AB4704576 /* StrongBridge.swift in Sources */,
 				FF54BE01207A2735D5C3032D /* StrongIndex.swift in Sources */,
 				81A287ECC34901114FD77B5C /* StrongNormalizer.swift in Sources */,
+				3715775D14777071F4095DB5 /* StrongRenderings.swift in Sources */,
+				1937C9D1AB6371F161C3192C /* StrongRenderingsRow.swift in Sources */,
 				6AB2C9AE8CCE895E7422E233 /* StrongResolve.swift in Sources */,
 				53C0ABA951877131DC1CEB9F /* StudyContextCard.swift in Sources */,
 				2D0A68877240A5CD95FB199F /* StudyLinkParser.swift in Sources */,
 				3440F42D4C130A8F44B71FFA /* StudyPeekSheet.swift in Sources */,
+				5D719494518F2602B13D7D22 /* StudySectionsText.swift in Sources */,
 				82304D058B4D8EF37F54477D /* StudySession.swift in Sources */,
 				E52BC483A21CF704D51927EE /* TaggedTwin.swift in Sources */,
 				C89813CAB0F96CA45F8F7D73 /* ThemePickerView.swift in Sources */,
 				4E14920813C67AB28FAAAD3D /* TopicIndexBrowser.swift in Sources */,
 				88AB7108A4ABCBB13C9FD58C /* TopicIndexViews.swift in Sources */,
+				7B7D00130B786177A0CAB364 /* VerseHeadingsView.swift in Sources */,
 				314CE059B801DDE54042D9DA /* VerseToken.swift in Sources */,
 				3D85FE0B925D6D35B033F31F /* VerseTokenizer.swift in Sources */,
 			);

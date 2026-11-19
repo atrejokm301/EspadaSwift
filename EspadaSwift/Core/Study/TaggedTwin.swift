@@ -341,7 +341,9 @@ final class TaggedTwinResolver: @unchecked Sendable {
     private static func probeWords(_ db: ModuleDatabase) -> [[TaggedTwin.TaggedWord]?] {
         TaggedTwin.probes.map { p in
             guard let raw = (try? db.loadVerse(book: p.0, chapter: p.1, verse: p.2)) ?? nil else { return nil }
-            let w = TaggedTwin.taggedWords(raw: raw)
+            // A legacy Bible stores RTF (`\par {\qc \b La creación\par } En el principio…`):
+            // clean it first, or its control words count as words and it never finds its twin.
+            let w = TaggedTwin.taggedWords(raw: raw.contains("\\") ? ESwordText.rtfFragmentToText(raw) : raw)
             return w.isEmpty ? nil : w
         }
     }

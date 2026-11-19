@@ -175,6 +175,48 @@ final class DictionaryTopicIndexTests: XCTestCase {
         XCTAssertEqual(idx.position(of: "G26").map { idx.rows[$0.pos].topic }, "G0100", "where G26 would go")
     }
 
+    // MARK: - A typed Strong code (Mac `strong_prefix` / `index_query_key`, ported 2026-11-18)
+
+    func testStrongPrefixKnowsStrongCodesOnly() {
+        for code in ["G26", "h1254", "G 26", "G00001", "H1254a", " g7 "] {
+            XCTAssertNotNil(DictionaryTopicIndex.strongPrefix(code), code)
+        }
+        for other in ["1", "26", "A200001", "G", "G123456", "Gal", "Génesis", "H12ab", "G 26 amor", ""] {
+            XCTAssertNil(DictionaryTopicIndex.strongPrefix(other), other)
+        }
+        XCTAssertEqual(DictionaryTopicIndex.strongPrefix("h1254"), "H")
+        XCTAssertEqual(DictionaryTopicIndex.strongPrefix("g 26"), "G")
+    }
+
+    /// «g 26» typed in the Léxico bar used to jump to the top of the Greek codes and show
+    /// «▸ g 26» above G1: the space made it sort before every number.
+    func testATypedCodeFindsItsRowWhateverItsZerosAndSpaces() {
+        let idx = index(["H2", "G10", "G1", "H1", "G2", "G0026"])
+        XCTAssertEqual(idx.rows.map(\.topic), ["G1", "G2", "G10", "G0026", "H1", "H2"])
+        for typed in ["G26", "g 26", "G 0026", " g26 ", "g\t26"] {
+            XCTAssertEqual(idx.exactRow(for: typed)?.topic, "G0026", typed)
+        }
+        XCTAssertEqual(idx.exactRow(for: "H 02")?.topic, "H2")
+        XCTAssertEqual(idx.exactRows(for: "h 1").map(\.topic), ["H1"])
+    }
+
+    func testASpacedCodeThatIsNoTopicMarksWhereItWouldGo() {
+        let idx = index(["G25", "G28", "H1"])
+        let spot = idx.position(of: "g 26")
+        XCTAssertEqual(spot?.exact, false)
+        XCTAssertEqual(spot.map { idx.rows[$0.pos].topic }, "G28", "between G25 and G28, not at the top")
+        XCTAssertEqual(idx.position(of: "h 5")?.pos, idx.count, "after the last topic")
+    }
+
+    func testOrdinaryTopicsKeepTheirSpaces() {
+        for query in ["San Juan", "Gad 1", "G 26 amor", "H 12 ab", "G123456", "G", "26", "ἀγάπη"] {
+            XCTAssertEqual(DictionaryTopicIndex.queryKey(query), DictionaryTopicIndex.key(query), query)
+        }
+        let idx = index(["SAN JUAN", "SANJUAN"])
+        XCTAssertEqual(idx.exactRow(for: "san juan")?.topic, "SAN JUAN")
+        XCTAssertNil(idx.position(of: "   "))
+    }
+
     /// Kevin 2026-11-14: «los tiles que añadiste no hacen nada». The Griego / Hebreo buttons
     /// scroll to their section's first row by that row's id (its position, an Int); a section
     /// with the same Int id made the scroll find the section instead and nothing moved (measured

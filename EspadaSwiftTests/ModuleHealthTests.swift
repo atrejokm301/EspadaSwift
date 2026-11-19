@@ -95,6 +95,34 @@ final class ModuleHealthTests: XCTestCase {
         XCTAssertEqual(h.severity, .damaged)
     }
 
+    /// Bible text is exempt from the codepage repair, so in a Bible the same damage is still
+    /// on screen: it is reported, whatever the repair setting.
+    func testWedgesInABibleAreStillDamage() {
+        var study = ModuleHealth()
+        var bible = ModuleHealth()
+        bible.wedgesAreNeverRepaired = true
+        for _ in 0..<20 {
+            study.accumulate(sample: "se utiliza tambiιn como prefijo en espaρol")
+            bible.accumulate(sample: "se utiliza tambiιn como prefijo en espaρol")
+        }
+        XCTAssertTrue(ModuleTextRepair.repairsCodepageWedges)
+        XCTAssertEqual(study.severity, .clean, "repaired on the way to the screen")
+        XCTAssertEqual(bible.severity, .damaged)
+        XCTAssertEqual(bible.spanishSummary, "Codificación dañada: acentos guardados como letras griegas o hebreas.")
+        // An older catalog cache has no such key: it still decodes.
+        let old = try? JSONDecoder().decode(ModuleHealth.self, from: Data(#"{"wedgeHits":2,"unmappedPrivateUseHits":0,"mangledScriptRuns":0,"mojibakeRows":0,"repairedPrivateUseHits":0,"sampledRows":4}"#.utf8))
+        XCTAssertEqual(old?.wedgeHits, 2)
+        XCTAssertNil(old?.wedgesAreNeverRepaired)
+    }
+
+    /// The count uses the repair's own table: letters it never rewrites are not damage.
+    func testWedgeCountUsesTheRepairTable() {
+        XCTAssertEqual(ModuleTextRepair.countCodepageWedges("se utiliza tambiιn en espaρol"), 2)
+        XCTAssertEqual(ModuleTextRepair.countCodepageWedges("Amοs y Cristο"), 0, "omicron typed for «o»")
+        XCTAssertEqual(ModuleTextRepair.countCodepageWedges("M\u{05B9}XICO"), 1, "a capital stored as a Hebrew point")
+        XCTAssertEqual(ModuleTextRepair.countCodepageWedges("estα"), 0, "inside-word only, so the score never inflates")
+    }
+
     /// Reina 1569's `ct` ligature is everywhere but is expanded automatically, so the
     /// reader sees correct text and must not be warned about it.
     func testAutomaticallyRepairedDamageDoesNotWarn() {

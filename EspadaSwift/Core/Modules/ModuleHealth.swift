@@ -30,6 +30,10 @@ struct ModuleHealth: Codable, Hashable, Sendable {
     var repairedPrivateUseHits: Int = 0
     /// Rows examined to produce the counts above.
     var sampledRows: Int = 0
+    /// Set for Bibles: their text is exempt from the codepage repair (a Bible may mean the
+    /// Greek letter it stores), so wedges found in one are damage the reader still sees.
+    /// Optional so an older catalog cache still decodes.
+    var wedgesAreNeverRepaired: Bool?
 
     var isClean: Bool { severity == .clean }
 
@@ -38,7 +42,7 @@ struct ModuleHealth: Codable, Hashable, Sendable {
     /// warning about text that now renders correctly would just be noise.
     var residualHits: Int {
         var total = unmappedPrivateUseHits + mangledScriptRuns
-        if !ModuleTextRepair.repairsCodepageWedges { total += wedgeHits }
+        if !ModuleTextRepair.repairsCodepageWedges || wedgesAreNeverRepaired == true { total += wedgeHits }
         return total
     }
 

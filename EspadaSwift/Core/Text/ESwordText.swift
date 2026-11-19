@@ -34,9 +34,59 @@ enum ESwordText {
         return bad * 100 / limit > 30
     }
 
-    /// Clean a raw module field for verse tokenization (keeps STRONG/REF/WOC/BLU markers).
-    static func cleanToMarkers(_ raw: String) -> String {
-        decodeModuleField(raw, keepMarkers: true)
+    /// One content cell of e-Sword's «sqliteplus» ciphertext, judged on its bytes: binary, a
+    /// whole number of AES blocks, neither UTF-8 nor UTF-16 text nor zlib/gzip, with control
+    /// bytes, and about as many distinct byte values as random bytes of that length.
+    ///
+    /// Port of the Mac's `blob_is_ciphertext`. Short cells count too: «Testigos de Jehova
+    /// (TNM).bblx» stores 80–176-byte blobs. `fullLength` is the cell's real size when `data`
+    /// is only its first bytes, so the block rule still looks at the whole cell.
+    static func blobIsCiphertext(_ data: Data, fullLength: Int? = nil) -> Bool {
+        let n = data.count
+        let total = fullLength ?? n
+        guard n >= 32, total % 16 == 0 else { return false }
+        return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
+            let b = raw.bindMemory(to: UInt8.self)
+            if (b[0] == 0x78 && [0x01, 0x5E, 0x9C, 0xDA].contains(b[1])) || (b[0] == 0x1F && b[1] == 0x8B) {
+                return false
+            }
+            // Text clipped in the middle of a character is still text: ignore the cut tail.
+            var textEnd = n
+            if total > n {
+                var back = 0
+                while back < 3, textEnd > 0, b[textEnd - 1] & 0xC0 == 0x80 {
+                    textEnd -= 1
+                    back += 1
+                }
+                if textEnd > 0, b[textEnd - 1] >= 0xC0 { textEnd -= 1 }
+            }
+            if String(bytes: UnsafeBufferPointer(rebasing: b[0..<textEnd]), encoding: .utf8) != nil {
+                return false
+            }
+            var oddZero = 0
+            var control = 0
+            var seen = [Bool](repeating: false, count: 256)
+            for i in 0..<n {
+                let x = b[i]
+                if i % 2 == 1, x == 0 { oddZero += 1 }
+                if x < 0x20, x != 9, x != 10, x != 13 { control += 1 }
+                seen[Int(x)] = true
+            }
+            // UTF-16LE text: its high bytes are mostly zero.
+            if oddZero * 10 >= (n / 2) * 4 { return false }
+            let distinct = Double(seen.reduce(0) { $0 + ($1 ? 1 : 0) })
+            let expected = 256.0 * (1.0 - pow(255.0 / 256.0, Double(n)))
+            return control * 25 >= n && distinct >= 0.6 * expected
+        }
+    }
+
+    /// Clean a raw **Bible** field for verse tokenization (keeps STRONG/REF/WOC/BLU markers).
+    /// Bible text never gets the codepage repair: see `ModuleTextRepair.sanitize(_:codepage:)`.
+    ///
+    /// `rtfCell`: `raw` is a piece cut out of an RTF cell (a verse without its title group, or
+    /// the title alone), so it is cleaned as RTF whatever it looks like by itself.
+    static func cleanToMarkers(_ raw: String, rtfCell: Bool = false) -> String {
+        decodeModuleField(raw, keepMarkers: true, bibleText: true, rtfCell: rtfCell)
     }
 
     /// Fully plain text for UI (definitions, commentaries, tooltips).
@@ -59,7 +109,23 @@ enum ESwordText {
 
     /// One-shot: module field → readable plain text (dict / lex / commentary).
     static func moduleFieldToPlain(_ raw: String) -> String {
-        polishStudyPlain(toPlain(decodeModuleField(raw, keepMarkers: false)))
+        polishStudyPlain(toPlain(decodeModuleField(raw, keepMarkers: false, bibleText: false)))
+    }
+
+    /// A section title's text as a heading shows it: the title's own words, without the
+    /// Strong numbers a tagged Bible hangs on them («Salmo H4210 de David H1732»).
+    static func headingPlain(_ rawTitle: String, rtfCell: Bool = false) -> String {
+        var marked = cleanToMarkers(rawTitle, rtfCell: rtfCell)
+        guard marked.contains("⟦STRONG:") else { return toPlain(marked) }
+        marked = replace(marked, pattern: #"⟦STRONG:[^⟧]*⟧"#) { _ in " " }
+        // The tags that held the numbers leave a gap before the punctuation: «David .».
+        return replace(toPlain(marked), pattern: #"\s+([.,;:!?»)\]])"#) { $0[1] }
+    }
+
+    /// One-shot for a **Bible** field: the same plain text, without the codepage repair that
+    /// study text gets (a Bible may mean the Greek letter it stores, e.g. OGNTe+ «Ιisu»).
+    static func bibleFieldToPlain(_ raw: String, rtfCell: Bool = false) -> String {
+        polishStudyPlain(toPlain(decodeModuleField(raw, keepMarkers: false, bibleText: true, rtfCell: rtfCell)))
     }
 
     /// Humanize study-module shorthand that confuses readers (especially Swanson / multi-lex).
@@ -103,6 +169,8 @@ enum ESwordText {
         ) { m in
             // Keep rare false positives that look like real abbreviations (none expected in Spanish Bible modules)
             let tok = m[0]
+            // …and a book glued to its chapter and verse: «(1 Cr.1.1–4)» under a section title.
+            if StrongResolve.isDottedReference(tok) { return tok }
             if StrongResolve.isDottedAnalyticalMorph(tok) || StrongResolve.isMorphologyCode(tok) {
                 return " "
             }
@@ -130,7 +198,7 @@ enum ESwordText {
                 return " "
             }
             // Also strip if the core of a punctuated token is dotted morph
-            if tok.contains("."),
+            if tok.contains("."), !StrongResolve.isDottedReference(tok),
                (StrongResolve.isDottedAnalyticalMorph(tok)
                 || tok.split(separator: ".").count >= 3) {
                 let segs = tok.split(separator: ".")
@@ -148,7 +216,9 @@ enum ESwordText {
         ) { _ in " " }
 
         // 4) Colon glue after Hebrew when morph was removed: "עַל : " → "עַל "
-        s = replace(s, pattern: #"\s*:\s*(?=\s|$|[,;.])"#) { _ in " " }
+        //    Only an orphan colon — one standing by itself after a space. A colon that ends a
+        //    word is punctuation («Y dijo Dios: Sea la luz», «Autor: …») and used to be deleted.
+        s = replace(s, pattern: #"(?<=\s):(?=\s|$|[,;.])"#) { _ in "" }
         s = replace(s, pattern: #"(?m)^[ \t]*:[ \t]*"#) { _ in "" }
 
         return s
@@ -166,12 +236,12 @@ enum ESwordText {
 
     /// Reading runs for Bible UI: plain text chunks with Words-of-Christ flags.
     /// Use everywhere verse body is shown so red letters work in reading *and* study mode.
-    static func readingRuns(from raw: String) -> [BibleTextRun] {
+    static func readingRuns(from raw: String, rtfCell: Bool = false) -> [BibleTextRun] {
         if !rawLikelyHasWordsOfChrist(raw) {
-            let plain = moduleFieldToPlain(raw)
+            let plain = bibleFieldToPlain(raw, rtfCell: rtfCell)
             return plain.isEmpty ? [] : [BibleTextRun(text: plain, isWordsOfChrist: false)]
         }
-        let marked = cleanToMarkers(raw)
+        let marked = cleanToMarkers(raw, rtfCell: rtfCell)
         guard !marked.isEmpty else { return [] }
 
         var runs: [BibleTextRun] = []
@@ -283,7 +353,7 @@ enum ESwordText {
 
     // MARK: - Core pipeline (matches Espada Mac `clean_esword_text`)
 
-    private static func decodeModuleField(_ raw: String, keepMarkers: Bool) -> String {
+    private static func decodeModuleField(_ raw: String, keepMarkers: Bool, bibleText: Bool, rtfCell: Bool = false) -> String {
         guard !raw.isEmpty else { return "" }
 
         // Bound work — never hang/crash on multi‑MB blobs
@@ -293,6 +363,9 @@ enum ESwordText {
         // Classic RTF (legacy modules / Details.Comments)
         if s.contains("\\rtf") || (s.hasPrefix("{") && s.contains("\\f")) {
             s = rtfToText(s)
+        } else if s.contains("\\") {
+            // Headerless RTF fragments (legacy .bblx / .cmtx) and stray control words in HTML.
+            s = rtfFragmentToText(s, plainlyRTF: rtfCell)
         }
 
         // Drop <style> / <script> / <head> blocks (common in e-Sword HTML)
@@ -411,7 +484,7 @@ enum ESwordText {
         // Repair damage in the module file itself (private-use glyphs, mojibake, dead
         // control characters). Runs after entity decode because several modules store
         // these as `&#xE003;` rather than as literal characters. No-op for clean modules.
-        s = ModuleTextRepair.sanitize(s)
+        s = ModuleTextRepair.sanitize(s, codepage: !bibleText)
 
         // Gén_25:16 → Gén 25:16
         s = replace(s, pattern: #"\b([A-Za-záéíóúÁÉÍÓÚñÑ\.]+)_(\d+:\d+(?:-\d+)?)"#) { m in
@@ -563,7 +636,8 @@ enum ESwordText {
     // MARK: - RTF (legacy e-Sword — Windows-1252 like Mac)
 
     private static func rtfToText(_ rtf: String) -> String {
-        var s = rtf
+        // Font and colour tables are destinations, not text (they leaked as «Arial;»).
+        var s = dropRTFDestinations(rtf)
         // \'e1 → Windows-1252 / CP1252 (NOT raw Latin-1 for 0x80–0x9F)
         s = replace(s, pattern: #"\\'([0-9a-fA-F]{2})"#) { m in
             guard let byte = UInt8(m[1], radix: 16) else { return "" }

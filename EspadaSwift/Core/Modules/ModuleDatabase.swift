@@ -6,6 +6,25 @@ final class ModuleDatabase: @unchecked Sendable {
     let path: String
     private let dbQueue: DatabaseQueue
 
+    /// The section titles learned for this module (`SectionTitleRules`), once they are known:
+    /// its dictionary, lexicon and commentary entries are then cut at them. The store sets
+    /// them when it opens the file and when a background learning ends.
+    var sectionRules: SectionTitleRules? {
+        get {
+            rulesLock.lock()
+            defer { rulesLock.unlock() }
+            return storedSectionRules
+        }
+        set {
+            rulesLock.lock()
+            storedSectionRules = newValue
+            rulesLock.unlock()
+        }
+    }
+
+    private let rulesLock = NSLock()
+    private var storedSectionRules: SectionTitleRules?
+
     init(path: String) throws {
         self.path = path
         var config = Configuration()
@@ -35,7 +54,11 @@ final class ModuleDatabase: @unchecked Sendable {
             var strongs = false
 
             if let row = try Row.fetchOne(db, sql: "SELECT * FROM Details LIMIT 1") {
-                title = stringValue(row, keys: ["Title", "title"]) ?? ""
+                // Legacy modules (.bblx / .cmtx) keep their name in `Description`, not `Title`.
+                title = stringValue(row, keys: ["Title", "title"])
+                    ?? stringValue(row, keys: ["Description", "description"])
+                    ?? ""
+                title = Self.tidyTitle(title)
                 abbr = stringValue(row, keys: ["Abbreviation", "abbreviation"]) ?? ""
                 if let v: Int = intValue(row, keys: ["Version", "version"]) {
                     version = v
@@ -64,37 +87,40 @@ final class ModuleDatabase: @unchecked Sendable {
     }
 
     /// Tiny sample only — never pull multi‑MB interlinear blobs into RAM during catalog scan.
+    ///
+    /// Decoded the way the reader decodes a cell (`cellString`), so the scan and the reader
+    /// judge the same text: Spanish kept as UTF-16 in a BLOB is text, not garbage.
     func sampleText(kind: ModuleKind) throws -> String {
         try dbQueue.read { db in
-            let sqls: [String]
-            switch kind {
-            case .bible:
+            for (table, column) in try textColumns(db, kind: kind) {
                 // First 512 chars is enough for encryption / Strong heuristics
-                sqls = ["SELECT substr(Scripture, 1, 512) FROM Bible LIMIT 1"]
-            case .commentary:
-                sqls = [
-                    "SELECT substr(Comments, 1, 512) FROM VerseCommentary LIMIT 1",
-                    "SELECT substr(Comments, 1, 512) FROM ChapterCommentary LIMIT 1",
-                    "SELECT substr(Comments, 1, 512) FROM BookCommentary LIMIT 1",
-                ]
-            case .dictionary, .lexicon:
-                sqls = [
-                    "SELECT substr(Definition, 1, 512) FROM Lexicon LIMIT 1",
-                    "SELECT substr(Definition, 1, 512) FROM Dictionary LIMIT 1",
-                ]
-            case .reference:
-                sqls = ["SELECT substr(Content, 1, 512) FROM Reference LIMIT 1"]
-            }
-            for sql in sqls {
-                if let s = try? String.fetchOne(db, sql: sql), !s.isEmpty {
-                    return String(s.prefix(512))
-                }
-                if let data = try? Data.fetchOne(db, sql: sql) {
-                    let text = bytesToText(data)
+                let sql = "SELECT substr(\"\(column)\", 1, 512) AS sample FROM \"\(table)\" LIMIT 1"
+                guard let row = try? Row.fetchOne(db, sql: sql) else { continue }
+                let text = sampleString(row, "sample")
+                if !text.isEmpty {
                     return String(text.prefix(512))
                 }
             }
             return ""
+        }
+    }
+
+    /// The module's text cells look like e-Sword ciphertext: most of up to 3 binary cells of
+    /// its main text table are (see `ESwordText.blobIsCiphertext`). Judged on the bytes, so a
+    /// legacy extension (.bblx, .cmtx, .dctx, .lexx) is never a verdict by itself.
+    ///
+    /// Bounded for the catalog scan: only the head of the table and a window at its middle
+    /// are looked at (type and size come from the record header, no payload is loaded), and
+    /// only the first 4 KB of a binary cell is read.
+    func sampleCiphertext(kind: ModuleKind) throws -> Bool {
+        try dbQueue.read { db in
+            for (table, column) in try textColumns(db, kind: kind) {
+                let cells = (try? blobCells(db, table: table, column: column, limit: 3)) ?? []
+                guard !cells.isEmpty else { continue }
+                let locked = cells.filter { ESwordText.blobIsCiphertext($0.prefix, fullLength: $0.length) }.count
+                return locked * 2 > cells.count
+            }
+            return false
         }
     }
 
@@ -104,26 +130,13 @@ final class ModuleDatabase: @unchecked Sendable {
     /// damage clusters (the Reina ligature only appears where the word needs it), so
     /// reading the first N rows understates it. Bounded so catalog scans stay quick.
     func readHealth(kind: ModuleKind) throws -> ModuleHealth {
-        let columns: [(String, String)]
-        switch kind {
-        case .bible:
-            columns = [("Bible", "Scripture")]
-        case .commentary:
-            columns = [
-                ("VerseCommentary", "Comments"),
-                ("ChapterCommentary", "Comments"),
-                ("BookCommentary", "Comments"),
-            ]
-        case .dictionary, .lexicon:
-            columns = [("Dictionary", "Definition"), ("Lexicon", "Definition")]
-        case .reference:
-            columns = [("Reference", "Content")]
-        }
-
         return try dbQueue.read { db in
+            // Dictionary first, as before: a module normally has only one of the two.
+            let columns = try textColumns(db, kind: kind, preferLexicon: false)
             var health = ModuleHealth()
+            // Bible text never gets the codepage repair, so there the damage stays on screen.
+            if kind == .bible { health.wedgesAreNeverRepaired = true }
             for (table, column) in columns {
-                guard try tableExists(db, table) else { continue }
                 // MAX(rowid) is an index lookup; COUNT(*) would scan the whole table and
                 // these files reach 130 MB. Sparse rowids only make sampling coarser.
                 guard let total = try Int.fetchOne(db, sql: "SELECT MAX(rowid) FROM \"\(table)\""),
@@ -196,17 +209,19 @@ final class ModuleDatabase: @unchecked Sendable {
         includeChapter: Bool,
         includeBook: Bool
     ) throws -> [StudyEntry] {
-        try dbQueue.read { db in
+        let rules = sectionRules
+        return try dbQueue.read { db in
             var out: [StudyEntry] = []
+            let tables = try commentaryTables(db)
 
-            if includeVerse, try tableExists(db, "VerseCommentary") {
+            if includeVerse, let table = tables.verse {
                 // Scope SQL to this chapter (and overlapping ranges) — never load the
                 // entire book of comments (that was multi‑MB + freezes on big modules).
                 let rows = try Row.fetchAll(
                     db,
                     sql: """
                     SELECT ChapterBegin, VerseBegin, ChapterEnd, VerseEnd, Comments
-                    FROM VerseCommentary
+                    FROM "\(table)"
                     WHERE Book=?
                       AND ChapterBegin <= ?
                       AND (ChapterEnd = 0 OR ChapterEnd >= ?)
@@ -241,14 +256,18 @@ final class ModuleDatabase: @unchecked Sendable {
                     } else {
                         label = "\(cb):\(vb)–\(endCh):\(endV)"
                     }
-                    out.append(StudyEntry(scope: "verse", label: label, plain: plain, html: plain))
+                    out.append(StudyEntry(
+                        scope: "verse", label: label, plain: plain, html: plain,
+                        sections: Self.commentarySections(comments, rules: rules),
+                        titlesWereKnown: rules != nil
+                    ))
                 }
             }
 
-            if includeChapter, try tableExists(db, "ChapterCommentary") {
+            if includeChapter, let table = tables.chapter {
                 if let row = try Row.fetchOne(
                     db,
-                    sql: "SELECT Comments FROM ChapterCommentary WHERE Book=? AND Chapter=?",
+                    sql: "SELECT Comments FROM \"\(table)\" WHERE Book=? AND Chapter=?",
                     arguments: [book, chapter]
                 ) {
                     let comments = cellString(row, "Comments")
@@ -259,17 +278,19 @@ final class ModuleDatabase: @unchecked Sendable {
                                 scope: "chapter",
                                 label: "Cap. \(chapter)",
                                 plain: plain,
-                                html: plain
+                                html: plain,
+                                sections: Self.commentarySections(comments, rules: rules),
+                        titlesWereKnown: rules != nil
                             ))
                         }
                     }
                 }
             }
 
-            if includeBook, try tableExists(db, "BookCommentary") {
+            if includeBook, let table = tables.book {
                 if let row = try Row.fetchOne(
                     db,
-                    sql: "SELECT Comments FROM BookCommentary WHERE Book=?",
+                    sql: "SELECT Comments FROM \"\(table)\" WHERE Book=?",
                     arguments: [book]
                 ) {
                     let comments = cellString(row, "Comments")
@@ -280,7 +301,9 @@ final class ModuleDatabase: @unchecked Sendable {
                                 scope: "book",
                                 label: "Libro",
                                 plain: plain,
-                                html: plain
+                                html: plain,
+                                sections: Self.commentarySections(comments, rules: rules),
+                        titlesWereKnown: rules != nil
                             ))
                         }
                     }
@@ -326,6 +349,7 @@ final class ModuleDatabase: @unchecked Sendable {
             || (raw.allSatisfy(\.isNumber) && raw.count <= 5)
         guard isStrong else { return nil }
 
+        let rules = sectionRules
         return try dbQueue.read { db in
             guard let schema = try topicSchema(db, prefer: "lexicon") else { return nil }
             let tCol = schema.topicCol
@@ -346,7 +370,7 @@ final class ModuleDatabase: @unchecked Sendable {
                     let topic = cellString(row, tCol)
                     let def = cellString(row, dCol)
                     if ESwordText.looksEncrypted(def) { continue }
-                    let entry = Self.makeStudyEntry(topic: topic, definition: def)
+                    let entry = Self.makeStudyEntry(topic: topic, definition: def, rules: rules)
                     if entry.plain.isEmpty { continue }
                     return entry
                 }
@@ -373,6 +397,35 @@ final class ModuleDatabase: @unchecked Sendable {
                     let def = cellString(row, schema.definitionCol)
                     if !def.isEmpty, !ESwordText.looksEncrypted(def) { return def }
                 }
+            }
+            return nil
+        }
+    }
+
+    /// The Reina-Valera renderings a Spanish Strong dictionary lists for `code` (the «ES»
+    /// line). Exact topics only, as the modules spell them (G26, G0026, G00026): a prefix
+    /// match would hand G260 the words of G26's neighbour. nil when the module has no entry
+    /// for the code, or the entry has no list.
+    func strongRenderings(code: String) throws -> StrongRenderings.Entry? {
+        let forms = StrongRenderings.topicForms(code)
+        guard !forms.isEmpty else { return nil }
+        return try dbQueue.read { db in
+            guard let schema = try topicSchema(db, prefer: "lexicon") else { return nil }
+            let marks = forms.map { _ in "?" }.joined(separator: ",")
+            // As spelled first (uses the topic index when there is one), then any case.
+            for collation in ["", " COLLATE NOCASE"] {
+                guard let row = try Row.fetchOne(
+                    db,
+                    sql: """
+                    SELECT "\(schema.definitionCol)" FROM "\(schema.table)"
+                    WHERE "\(schema.topicCol)"\(collation) IN (\(marks))
+                    ORDER BY rowid LIMIT 1
+                    """,
+                    arguments: StatementArguments(forms)
+                ) else { continue }
+                let raw = cellString(row, schema.definitionCol)
+                guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return StrongRenderings.parse(raw: raw)
             }
             return nil
         }
@@ -493,7 +546,7 @@ final class ModuleDatabase: @unchecked Sendable {
             var out: [Int64: TopicPreview] = [:]
             for row in rows {
                 let id = (row[0] as Int64?) ?? 0
-                out[id] = rowsToEntries([row], schema: schema, limit: 1).first.map(TopicPreview.init(entry:)) ?? .empty
+                out[id] = rowsToEntries([row], schema: schema, limit: 1, sections: false).first.map(TopicPreview.init(entry:)) ?? .empty
             }
             for id in rowids where out[id] == nil {
                 out[id] = .empty
@@ -539,12 +592,13 @@ final class ModuleDatabase: @unchecked Sendable {
 
     func hasCommentaryHit(book: Int, chapter: Int, verse: Int) throws -> Bool {
         try dbQueue.read { db in
+            let tables = try commentaryTables(db)
             // Prefer indexed equality checks — avoid loading hundreds of rows (jetsam/crash risk)
-            if try tableExists(db, "VerseCommentary") {
+            if let table = tables.verse {
                 if try Row.fetchOne(
                     db,
                     sql: """
-                    SELECT 1 FROM VerseCommentary
+                    SELECT 1 FROM "\(table)"
                     WHERE Book=? AND ChapterBegin=? AND VerseBegin=?
                     LIMIT 1
                     """,
@@ -554,7 +608,7 @@ final class ModuleDatabase: @unchecked Sendable {
                 if try Row.fetchOne(
                     db,
                     sql: """
-                    SELECT 1 FROM VerseCommentary
+                    SELECT 1 FROM "\(table)"
                     WHERE Book=?
                       AND ChapterBegin <= ?
                       AND (ChapterEnd = 0 OR ChapterEnd >= ?)
@@ -565,21 +619,65 @@ final class ModuleDatabase: @unchecked Sendable {
                     arguments: [book, chapter, chapter, verse, verse]
                 ) != nil { return true }
             }
-            if try tableExists(db, "ChapterCommentary") {
+            if let table = tables.chapter {
                 if try Row.fetchOne(
                     db,
-                    sql: "SELECT 1 FROM ChapterCommentary WHERE Book=? AND Chapter=? LIMIT 1",
+                    sql: "SELECT 1 FROM \"\(table)\" WHERE Book=? AND Chapter=? LIMIT 1",
                     arguments: [book, chapter]
                 ) != nil { return true }
             }
-            if try tableExists(db, "BookCommentary") {
+            if let table = tables.book {
                 if try Row.fetchOne(
                     db,
-                    sql: "SELECT 1 FROM BookCommentary WHERE Book=? LIMIT 1",
+                    sql: "SELECT 1 FROM \"\(table)\" WHERE Book=? LIMIT 1",
                     arguments: [book]
                 ) != nil { return true }
             }
             return false
+        }
+    }
+
+    /// Raw text of entries spread evenly over the module, for learning its section titles
+    /// (`SectionTitleRules`): up to 300 of the main text table, 50 of each other one, picked by
+    /// rowid (no table scan), each read only up to a bound, and no more than `budget`
+    /// characters in all — a commentary's book notes run to hundreds of kilobytes each.
+    ///
+    /// The rows are read in a few passes of every 8th one, so when the budget ends the
+    /// reading early, what was read is still spread over the whole table; the main table may
+    /// use four fifths of the budget. A table that cannot be read is skipped, as on the Mac.
+    func sampleEntries(kind: ModuleKind, budget: Int = 2_500_000) throws -> [String] {
+        try dbQueue.read { db in
+            var out: [String] = []
+            var read = 0
+            let clip = SectionTitleRules.maxEntryCharacters
+            for (k, target) in try textColumns(db, kind: kind).enumerated() {
+                let want = k == 0 ? SectionTitleRules.sampleMain : SectionTitleRules.sampleOther
+                let limit = k == 0 ? budget / 5 * 4 : budget
+                guard read < limit,
+                      let lo = try? Int64.fetchOne(db, sql: "SELECT MIN(rowid) FROM \"\(target.table)\""),
+                      let hi = try? Int64.fetchOne(db, sql: "SELECT MAX(rowid) FROM \"\(target.table)\"") else { continue }
+                let ids = SectionTitleRules.sampleRowids(lo: lo, hi: hi, want: want)
+                passes: for pass in 0..<8 {
+                    let some = ids.enumerated().filter { $0.offset % 8 == pass }.map(\.element)
+                    guard !some.isEmpty else { continue }
+                    guard let rows = try? Row.fetchAll(
+                        db,
+                        sql: """
+                        SELECT substr("\(target.column)", 1, \(clip)) AS sample FROM "\(target.table)"
+                        WHERE rowid IN (\(some.map(String.init).joined(separator: ",")))
+                        """
+                    ) else { break }
+                    for row in rows {
+                        let text = sampleString(row, "sample")
+                        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                              !ESwordText.looksEncrypted(text) else { continue }
+                        out.append(text)
+                        read += text.utf8.count
+                        if read >= limit { break passes }
+                    }
+                }
+            }
+            return out
         }
     }
 
@@ -594,6 +692,138 @@ final class ModuleDatabase: @unchecked Sendable {
             """,
             arguments: [name]
         ) != nil
+    }
+
+    /// The table's real name and its column names, lowercased; nil when it does not exist.
+    private func tableColumns(_ db: Database, _ name: String) throws -> (table: String, columns: Set<String>)? {
+        guard let resolved = try String.fetchOne(
+            db,
+            sql: """
+            SELECT name FROM sqlite_master
+            WHERE type='table' AND name=? COLLATE NOCASE LIMIT 1
+            """,
+            arguments: [name]
+        ) else { return nil }
+        var columns: Set<String> = []
+        for row in try Row.fetchAll(db, sql: "PRAGMA table_info(\"\(resolved)\")") {
+            let column = cellString(row, "name")
+            if !column.isEmpty { columns.insert(column.lowercased()) }
+        }
+        return (resolved, columns)
+    }
+
+    /// Commentary tables by role. Modern modules name them VerseCommentary / ChapterCommentary /
+    /// BookCommentary; legacy .cmtx files (Straubinger, LECTIO, BTX3) name them Verses /
+    /// Chapters / Books, with the same columns. Same picks as the Mac (`detect_schema`).
+    private struct CommentaryTables: Sendable {
+        var verse: String?
+        var chapter: String?
+        var book: String?
+        var all: [String] { [verse, chapter, book].compactMap { $0 } }
+    }
+
+    private func commentaryTables(_ db: Database) throws -> CommentaryTables {
+        func pick(_ candidates: [String], need: [String]) throws -> String? {
+            for candidate in candidates {
+                guard let found = try tableColumns(db, candidate) else { continue }
+                if need.allSatisfy(found.columns.contains) { return found.table }
+            }
+            return nil
+        }
+        return CommentaryTables(
+            verse: try pick(["VerseCommentary", "Verses"], need: ["comments", "chapterbegin", "versebegin"]),
+            chapter: try pick(["ChapterCommentary", "Chapters"], need: ["comments", "chapter"]),
+            book: try pick(["BookCommentary", "Books"], need: ["comments", "book"])
+        )
+    }
+
+    /// The (table, column) pairs that hold this kind's text, existing tables only, main one first.
+    private func textColumns(
+        _ db: Database,
+        kind: ModuleKind,
+        preferLexicon: Bool = true
+    ) throws -> [(table: String, column: String)] {
+        switch kind {
+        case .bible:
+            return try tableExists(db, "Bible") ? [("Bible", "Scripture")] : []
+        case .commentary:
+            return try commentaryTables(db).all.map { ($0, "Comments") }
+        case .dictionary, .lexicon:
+            var out: [(table: String, column: String)] = []
+            for prefer in preferLexicon ? ["lexicon", "dictionary"] : ["dictionary", "lexicon"] {
+                guard let schema = try topicSchema(db, prefer: prefer),
+                      !out.contains(where: { $0.table == schema.table }) else { continue }
+                out.append((schema.table, schema.definitionCol))
+            }
+            return out
+        case .reference:
+            return try tableExists(db, "Reference") ? [("Reference", "Content")] : []
+        }
+    }
+
+    /// Up to `limit` non-empty binary cells of a column: the first bytes of each and its full
+    /// size. Looks at the head of the table and, while none is found, at windows a quarter,
+    /// half and three quarters of the way in and at its tail (a New-Testament-only module may
+    /// keep empty rows for the Old).
+    private func blobCells(
+        _ db: Database,
+        table: String,
+        column: String,
+        limit: Int
+    ) throws -> [(prefix: Data, length: Int)] {
+        guard let lo = try Int64.fetchOne(db, sql: "SELECT MIN(rowid) FROM \"\(table)\""),
+              let hi = try Int64.fetchOne(db, sql: "SELECT MAX(rowid) FROM \"\(table)\"") else { return [] }
+        // typeof() and a BLOB's length() come from the record header: no payload is read.
+        let probe = """
+            SELECT rowid AS id,
+                   CASE WHEN typeof("\(column)") = 'blob' THEN length("\(column)") ELSE 0 END AS size
+            FROM "\(table)" WHERE rowid >= ? ORDER BY rowid LIMIT 48
+            """
+        var picked: [(id: Int64, size: Int)] = []
+        func take(_ rows: [Row]) {
+            for row in rows {
+                guard let id = intValue(row, keys: ["id"]),
+                      let size = intValue(row, keys: ["size"]), size > 0 else { continue }
+                picked.append((Int64(id), size))
+                if picked.count == limit { break }
+            }
+        }
+        // Halves, never `hi - lo`: a damaged or hostile file can hold rowids at both ends of
+        // the Int64 range, and an overflow here would end the app at every launch.
+        let middle = lo / 2 + hi / 2
+        var starts: [Int64] = []
+        for start in [lo, lo / 2 + middle / 2, middle, middle / 2 + hi / 2] where !starts.contains(start) {
+            starts.append(start)
+        }
+        for start in starts where picked.isEmpty {
+            take(try Row.fetchAll(db, sql: probe, arguments: [start]))
+        }
+        if picked.isEmpty {
+            take(try Row.fetchAll(
+                db,
+                sql: """
+                SELECT rowid AS id,
+                       CASE WHEN typeof("\(column)") = 'blob' THEN length("\(column)") ELSE 0 END AS size
+                FROM "\(table)" ORDER BY rowid DESC LIMIT 48
+                """
+            ))
+        }
+        var cells: [(prefix: Data, length: Int)] = []
+        for item in picked {
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT substr(\"\(column)\", 1, 4096) AS head FROM \"\(table)\" WHERE rowid = ?",
+                arguments: [item.id]
+            ), let data = databaseValue(row, "head").flatMap(Data.fromDatabaseValue) else { continue }
+            cells.append((data, item.size))
+        }
+        return cells
+    }
+
+    /// One-line module title: whitespace runs folded, and a runaway description clipped.
+    private static func tidyTitle(_ raw: String) -> String {
+        let folded = raw.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return folded.count > 160 ? String(folded.prefix(160)) + "…" : folded
     }
 
     private func topicTable(_ db: Database, prefer: String) throws -> String {
@@ -754,7 +984,9 @@ final class ModuleDatabase: @unchecked Sendable {
         return out.sorted { $0.topic.count < $1.topic.count }
     }
 
-    private func rowsToEntries(_ rows: [Row], schema: TopicSchema, limit: Int) -> [DictEntry] {
+    /// `sections: false` for the index previews: a row of the index shows no section titles.
+    private func rowsToEntries(_ rows: [Row], schema: TopicSchema, limit: Int, sections: Bool = true) -> [DictEntry] {
+        let rules = sections ? sectionRules : nil
         var out: [DictEntry] = []
         out.reserveCapacity(min(rows.count, limit))
         for row in rows {
@@ -762,7 +994,7 @@ final class ModuleDatabase: @unchecked Sendable {
             let def = cellString(row, schema.definitionCol)
             guard !def.isEmpty else { continue }
             if ESwordText.looksEncrypted(def) { continue }
-            let entry = Self.makeStudyEntry(topic: topic, definition: def)
+            let entry = Self.makeStudyEntry(topic: topic, definition: def, rules: rules)
             guard !entry.plain.isEmpty else { continue }
             out.append(entry)
             if out.count >= limit { break }
@@ -810,15 +1042,23 @@ final class ModuleDatabase: @unchecked Sendable {
         return plain
     }
 
+    /// A commentary note cut at its learned section titles; empty when the module has none.
+    private static func commentarySections(_ comments: String, rules: SectionTitleRules?) -> [LexiconArticle.Section] {
+        guard let rules, !rules.isEmpty else { return [] }
+        let long = comments.count > 120_000
+        let clipped = long ? String(comments.prefix(120_000)) : comments
+        return LexiconArticle.learnedSections(clipped, rules: rules, truncated: long) ?? []
+    }
+
     /// Universal entry builder for **every** dictionary / lexicon module:
     /// plain text + Hebrew/Greek lemma + Latin pronunciation when present in the article.
     ///
     /// Structure is read from the **raw** field first (`LexiconArticle`), because e-Sword
     /// marks lemma / pronunciation / glosses with inline colors that flattening destroys.
     /// Plain-text scraping stays as the fallback for modules that mark nothing.
-    private static func makeStudyEntry(topic: String, definition: String) -> DictEntry {
+    private static func makeStudyEntry(topic: String, definition: String, rules: SectionTitleRules? = nil) -> DictEntry {
         let plain = boundedPlain(definition)
-        let article = LexiconArticle.parse(definition)
+        let article = LexiconArticle.parse(definition, rules: rules)
 
         let script = article.lemma.isEmpty
             ? (StrongResolve.extractOriginalHeadwordFromLexiconPlain(plain) ?? "")
@@ -838,6 +1078,8 @@ final class ModuleDatabase: @unchecked Sendable {
             pronunciation: pron,
             glosses: glosses,
             sections: article.sections,
+            sectionsCoverEntry: article.sectionsAreLearned,
+            titlesWereKnown: rules != nil,
             strongRefs: article.strongRefs
         )
     }
@@ -1073,6 +1315,21 @@ private func cellString(_ row: Row, _ column: String) -> String {
     return ""
 }
 
+/// A cell that may be only the first bytes of a BLOB (`substr(col, 1, n)`): UTF-8 cut in the
+/// middle of a character is still UTF-8. Without this the cut tail fails the strict UTF-8
+/// test and the bytes are read as UTF-16, i.e. as garbage.
+private func sampleString(_ row: Row, _ column: String) -> String {
+    if let value = databaseValue(row, column), let data = Data.fromDatabaseValue(value),
+       String(data: data, encoding: .utf8) == nil {
+        for cut in 1...3 where data.count > cut {
+            if let text = String(data: data.dropLast(cut), encoding: .utf8) {
+                return text.replacingOccurrences(of: "\0", with: "")
+            }
+        }
+    }
+    return cellString(row, column)
+}
+
 private func stringValue(_ row: Row, keys: [String]) -> String? {
     for k in keys {
         let s = cellString(row, k)
@@ -1156,7 +1413,7 @@ enum ModuleError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .encrypted:
-            return "Este módulo parece cifrado (🔒). Use un módulo moderno .bbli/.cmti/.dcti/.lexi sin DRM."
+            return "Este módulo está cifrado (🔒) y no se puede leer. Use una copia sin DRM."
         case .missingTable:
             return "Este módulo no tiene la tabla esperada."
         case .notFound:

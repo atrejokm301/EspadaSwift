@@ -19,6 +19,8 @@ struct RedLetterText: View {
     /// indented past it. Inline, the number costs only its own width and the following
     /// lines run the full measure.
     var verseNumber: Int? = nil
+    /// `raw` is a verse cut out of an RTF cell (`VerseRow.bodyIsRTF`): cleaned as RTF.
+    var rtfCell: Bool = false
 
     private var size: Double { fontSize ?? themes.bodyFontSize }
 
@@ -37,11 +39,11 @@ struct RedLetterText: View {
         // version switches on interlinear chapters).
         if !ESwordText.rawLikelyHasWordsOfChrist(raw) {
             let text = plainFallback.isEmpty
-                ? (raw.isEmpty ? "" : ESwordText.moduleFieldToPlain(raw))
+                ? (raw.isEmpty ? "" : ESwordText.bibleFieldToPlain(raw, rtfCell: rtfCell))
                 : plainFallback
             return text.isEmpty ? [] : [BibleTextRun(text: text, isWordsOfChrist: false)]
         }
-        let fromRaw = ESwordText.readingRuns(from: raw)
+        let fromRaw = ESwordText.readingRuns(from: raw, rtfCell: rtfCell)
         if !fromRaw.isEmpty { return fromRaw }
         if plainFallback.isEmpty { return [] }
         return [BibleTextRun(text: plainFallback, isWordsOfChrist: false)]

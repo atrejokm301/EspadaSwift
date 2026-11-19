@@ -54,6 +54,9 @@ struct LexiconArticle: Hashable, Sendable {
     var strongRefs: [String] = []
     /// Publisher sections, when the module compiles several dictionaries into one entry.
     var sections: [Section] = []
+    /// True when `sections` come from the module's learned titles (`SectionTitleRules`): they
+    /// then hold the whole entry, opening text included. The older fixed layout does not.
+    var sectionsAreLearned = false
 
     /// True when the structured parse found nothing usable and the caller should fall back.
     var isEmpty: Bool {
@@ -67,22 +70,52 @@ struct LexiconArticle: Hashable, Sendable {
     private static let maxParseChars = 200_000
 
     /// Parse the **raw** module field. Must be given the stored HTML, not plain text.
-    static func parse(_ rawDefinition: String) -> LexiconArticle {
+    ///
+    /// `rules`: the module's learned section titles (`SectionTitleRules`), when it has any —
+    /// the entry is then cut where the module moves on to another work («Diccionario Strong»,
+    /// «Diccionario Tuggy»…). Without them, or when they find nothing in this entry, the
+    /// older fixed layout (centred bold headings) is still recognised.
+    static func parse(_ rawDefinition: String, rules: SectionTitleRules? = nil) -> LexiconArticle {
         guard !rawDefinition.isEmpty else { return LexiconArticle() }
         let source = rawDefinition.count > maxParseChars
             ? String(rawDefinition.prefix(maxParseChars))
             : rawDefinition
 
-        let spans = scanSpans(source)
-        guard !spans.isEmpty else { return LexiconArticle() }
-
         var article = LexiconArticle()
-        article.lemma = findLemma(spans)
-        article.pronunciation = findPronunciation(spans, lemma: article.lemma)
-        article.glosses = findGlosses(spans)
-        article.strongRefs = findStrongRefs(spans, source: source)
-        article.sections = findSections(source)
+        let spans = scanSpans(source)
+        if !spans.isEmpty {
+            article.lemma = findLemma(spans)
+            article.pronunciation = findPronunciation(spans, lemma: article.lemma)
+            article.glosses = findGlosses(spans)
+            article.strongRefs = findStrongRefs(spans, source: source)
+        }
+        if let learned = learnedSections(source, rules: rules, truncated: rawDefinition.count > maxParseChars) {
+            article.sections = learned
+            article.sectionsAreLearned = true
+        } else if !spans.isEmpty {
+            article.sections = findSections(source)
+        }
         return article
+    }
+
+    /// The entry cut at the titles its module was seen to repeat; nil when there are none.
+    /// `truncated`: `source` is only the beginning of a very long entry — its last section
+    /// then ends in «…», as the entry's plain text does.
+    static func learnedSections(_ source: String, rules: SectionTitleRules?, truncated: Bool = false) -> [Section]? {
+        guard let rules, !rules.isEmpty else { return nil }
+        let parts = rules.parts(of: source)
+        guard !parts.isEmpty else { return nil }
+        var out: [Section] = []
+        for part in parts {
+            let plain = ESwordText.moduleFieldToPlain(part.rawBody)
+            // An opening without text is nothing to show; a title always is.
+            if part.title.isEmpty, plain.isEmpty { continue }
+            out.append(Section(title: part.title, plain: plain))
+        }
+        if truncated, let last = out.indices.last, !out[last].plain.hasSuffix("…") {
+            out[last] = Section(title: out[last].title, plain: out[last].plain + "…")
+        }
+        return out.contains { !$0.title.isEmpty } ? out : nil
     }
 
     // MARK: - Span scanning
@@ -154,6 +187,9 @@ struct LexiconArticle: Hashable, Sendable {
             options: .regularExpression
         )
         s = ESwordText.decodeAllHTMLEntities(s)
+        // Same repair as the article body, so a pronunciation, a gloss or a section title
+        // of a damaged lexicon reads «kōmē», «también», not «kτmē», «tambiιn».
+        s = ModuleTextRepair.sanitize(s)
         s = s.replacingOccurrences(of: "\u{00A0}", with: " ")
         s = s.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
