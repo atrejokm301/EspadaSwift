@@ -324,6 +324,32 @@ final class ModuleStore {
         await rescan()
     }
 
+    /// Shown in the Library when embedded modules could not be copied.
+    private(set) var seedProblem: String?
+
+    /// True only in a family build, the one that embeds a starter set of modules.
+    var hasBundledModules: Bool {
+        Bundle.main.url(forResource: BundledModuleSeeder.folderName, withExtension: nil) != nil
+    }
+
+    /// Family build: copy the embedded modules into the library once. Anything that could not
+    /// be copied is reported in the Library and retried on the next launch.
+    @MainActor
+    func seedBundledModulesIfNeeded() async {
+        guard let bundled = Bundle.main.url(forResource: BundledModuleSeeder.folderName, withExtension: nil) else {
+            return
+        }
+        let library = modulesDirectory
+        let outcome: BundledModuleSeeder.Outcome = await withCheckedContinuation { cont in
+            ioQueue.async {
+                cont.resume(returning: BundledModuleSeeder.seedIfNeeded(from: bundled, into: library))
+            }
+        }
+        if case .incomplete(_, let failed) = outcome, failed > 0 {
+            seedProblem = "Módulos incluidos sin copiar: \(failed). Revise el espacio disponible y vuelva a abrir la app."
+        }
+    }
+
     // MARK: - Import (memory-safe)
 
     /// Import files/folders one-by-one off the main thread. Safe for large batches.

@@ -38,3 +38,21 @@ extracted-ref*
 # Optional local assets not needed in repo
 logo-candidates/
 logo-master-lion.jpg
+
+# e-Sword modules: copyrighted text, and this repo is public
+SeedModules/
+*.bbl
+*.bbli
+*.bblx
+*.cmt
+*.cmti
+*.cmtx
+*.dct
+*.dcti
+*.dctx
+*.lex
+*.lexi
+*.lexx
+*.ref
+*.refi
+*.refx

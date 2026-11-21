@@ -16,6 +16,12 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     introCard
 
+                    if let problem = store.seedProblem {
+                        Text(problem)
+                            .font(.footnote)
+                            .foregroundStyle(themes.theme.secondaryText)
+                    }
+
                     sectionHeader("Importar")
                     importCard
 

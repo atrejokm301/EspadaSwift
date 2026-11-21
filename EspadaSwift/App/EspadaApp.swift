@@ -41,6 +41,10 @@ struct EspadaApp: App {
                 let splashStarted = Date()
 
                 // --- Cold-start critical path (first paint + first chapter) ---
+                // Family build only: first launch copies the embedded modules into the library.
+                await store.seedBundledModulesIfNeeded()
+                LaunchProfiler.mark("bundled_seed")
+
                 // 1) Fast catalog from disk cache (no SQLite Details for known files)
                 await store.rescan()
                 LaunchProfiler.mark("catalog_rescan")
@@ -72,6 +76,13 @@ struct EspadaApp: App {
 
                 await Task.yield()
                 await store.ensurePreferredSpanishBibles()
+                // Family build: «Hijo» (G3588 G5207) needs this index to open υἱός rather than
+                // the article, so have it ready before the first word tap on a new phone.
+                if store.hasBundledModules, store.seedProblem == nil {
+                    store.ensureStrongIndex(
+                        interlinearPath: StrongResolve.rankedInterlinearModules(store.modules(of: .bible)).first?.path
+                    )
+                }
                 LaunchProfiler.mark("seed_import")
                 LaunchProfiler.end()
             }
