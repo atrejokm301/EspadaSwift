@@ -26,7 +26,8 @@ echo "    Destination: generic/platform=iOS (iPhone + M1 iPad)"
 echo "    Log: $LOG"
 
 # generic/platform=iOS → one arm64 binary for all iOS devices (A-series + M1 iPad).
-# LLVM_LTO=YES = full/fat LTO (not YES_THIN).
+# LLVM_LTO=YES = full/fat LTO for C/ObjC only. SWIFT_LTO=YES is what gives Swift full LTO; the
+# build log does not print the flag, so check that Espada.LinkFileList inputs are bitcode.
 # Do NOT pass STRIP_INSTALLED_PRODUCT on the CLI — that strips GRDB.o and breaks LTO.
 xcodebuild \
   -project EspadaSwift.xcodeproj \
@@ -42,6 +43,8 @@ xcodebuild \
   ARCHS=arm64 \
   ONLY_ACTIVE_ARCH=NO \
   LLVM_LTO=YES \
+  SWIFT_LTO=YES \
+  SWIFT_CROSS_MODULE_OPTIMIZATION=YES \
   SWIFT_OPTIMIZATION_LEVEL=-O \
   SWIFT_COMPILATION_MODE=wholemodule \
   GCC_OPTIMIZATION_LEVEL=3 \
