@@ -2,14 +2,37 @@ import SwiftUI
 
 /// Appearance picker (font size + themes).
 /// - **iPhone:** 2-column theme grid, medium/large sheet.
-/// - **iPad:** wider 3-column grid, side-by-side preview, large form / popover.
+/// - **iPad and the iPhone Duo's inner display:** wider 3-column grid, side-by-side preview,
+///   large form / popover. On the Duo's inner display it also offers the reading view:
+///   the Bible as a two-page book, or scrolling.
 struct ThemePickerView: View {
     @Environment(ThemeManager.self) private var themes
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.espadaWideWindow) private var wideWindow
+    /// Shared with the 📖 button in the Bible's toolbar.
+    @AppStorage(BookLayoutPolicy.enabledKey) private var bookLayoutEnabled = true
 
+    /// True where choosing Libro or Desplazamiento takes away the button this panel opened
+    /// from: the book's tool rail, and the Bible's bar while the book can show. The panel
+    /// then closes, and the choice applies once it is gone.
+    var closesForReadingView = false
+    /// The choice waiting for the panel to close (see `chooseReadingView`).
+    @State private var pendingReadingView: Bool?
+
+    private var shownBookLayout: Bool {
+        pendingReadingView ?? bookLayoutEnabled
+    }
+
+    /// The iPad layout puts cards side by side. On the iPhone Duo the panel's popover stays
+    /// in one half of the screen (about 360–435 pt), so it takes the phone layout there.
     private var useWideLayout: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWidePresentedLayout(horizontalSizeClass: horizontalSizeClass)
+    }
+
+    /// The book-or-scroll choice, on the iPhone Duo's inner display only.
+    private var offersReadingView: Bool {
+        BookLayoutPolicy.offersChoice(wideWindow: wideWindow, isPad: EspadaAdaptive.isPadDevice)
     }
 
     private var themeColumns: [GridItem] {
@@ -49,11 +72,17 @@ struct ThemePickerView: View {
             }
         }
         .espadaSolidSheet()
-        // iPhone: mid-height sheet (higher on screen); iPad: large form / popover
+        // iPhone: mid-height sheet (higher on screen); iPad and the Duo's inner display: large form / popover
         .espadaThemeSheetChrome(wide: useWideLayout)
+        .onDisappear {
+            if let pending = pendingReadingView {
+                pendingReadingView = nil
+                bookLayoutEnabled = pending
+            }
+        }
     }
 
-    // MARK: - iPad
+    // MARK: - Wide layout (iPad and the iPhone Duo's inner display)
 
     @ViewBuilder
     private func wideContent(themes: ThemeManager) -> some View {
@@ -67,6 +96,10 @@ struct ThemePickerView: View {
             }
 
             fontFamilyCard(themes: themes)
+
+            if offersReadingView {
+                readingViewCard(themes: themes)
+            }
 
             VStack(alignment: .leading, spacing: 14) {
                 Text("Tema")
@@ -91,6 +124,10 @@ struct ThemePickerView: View {
             fontSizeCard(themes: themes)
 
             fontFamilyCard(themes: themes)
+
+            if offersReadingView {
+                readingViewCard(themes: themes)
+            }
 
             Text("Tema")
                 .font(.headline)
@@ -141,9 +178,9 @@ struct ThemePickerView: View {
                     .frame(width: 28, alignment: .center)
             }
 
-            // Quick sizes for iPad / large print without hunting the slider
-            // Fewer chips on phone so the sheet stays short and higher
-            let sizes = useWideLayout ? [14, 18, 24, 32, 40, 50] : [14, 18, 24, 32, 50]
+            // Quick sizes for large print without hunting the slider. Five everywhere: six in
+            // iPad's half-width card made each pill narrower than tall, an upright oval.
+            let sizes = [14, 18, 24, 32, 50]
             HStack(spacing: 6) {
                 ForEach(sizes, id: \.self) { size in
                     let selected = Int(themes.bodyFontSize) == size
@@ -157,16 +194,17 @@ struct ThemePickerView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, useWideLayout ? 8 : 7)
                             .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                Capsule(style: .continuous)
                                     .fill(selected ? themes.theme.accent : themes.theme.background.opacity(0.45))
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                Capsule(style: .continuous)
                                     .strokeBorder(
                                         selected ? Color.clear : themes.theme.hairline,
                                         lineWidth: 1
                                     )
                             )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Tamaño \(size)")
@@ -214,16 +252,17 @@ struct ThemePickerView: View {
                             .padding(.vertical, 10)
                             .padding(.horizontal, 8)
                             .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                Capsule(style: .continuous)
                                     .fill(selected ? themes.theme.accent : themes.theme.background.opacity(0.45))
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                Capsule(style: .continuous)
                                     .strokeBorder(
                                         selected ? Color.clear : themes.theme.hairline,
                                         lineWidth: 1
                                     )
                             )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(family.label)
@@ -240,6 +279,70 @@ struct ThemePickerView: View {
         .padding(useWideLayout ? 20 : 16)
         .background(cardBackground)
         .overlay(cardStroke)
+    }
+
+    /// Book or scroll, for the inner display held open sideways.
+    private func readingViewCard(themes: ThemeManager) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Vista de lectura", systemImage: "book.pages")
+                .font(useWideLayout ? .title3.weight(.semibold) : .headline)
+                .foregroundStyle(themes.theme.primaryText)
+
+            Text("Con el teléfono abierto de lado: dos páginas como un libro, o el texto continuo como en el iPhone.")
+                .font(.caption)
+                .foregroundStyle(themes.theme.secondaryText)
+
+            HStack(spacing: 10) {
+                readingViewPill("Libro", systemImage: "book.pages", selected: shownBookLayout, themes: themes) {
+                    chooseReadingView(book: true)
+                }
+                readingViewPill("Desplazamiento", systemImage: "scroll", selected: !shownBookLayout, themes: themes) {
+                    chooseReadingView(book: false)
+                }
+            }
+        }
+        .padding(useWideLayout ? 20 : 16)
+        .background(cardBackground)
+        .overlay(cardStroke)
+    }
+
+    /// Where the choice takes away the button this panel opened from, the panel closes and
+    /// the choice applies in `onDisappear`, once it is gone. Applied with the close in one
+    /// update, it pulled the panel's anchor away while it was still closing. Anywhere else
+    /// (the library, the inner display held upright) it applies at once and the panel stays.
+    private func chooseReadingView(book: Bool) {
+        guard shownBookLayout != book else { return }
+        if closesForReadingView {
+            pendingReadingView = book
+            dismiss()
+        } else {
+            bookLayoutEnabled = book
+        }
+    }
+
+    private func readingViewPill(
+        _ title: String,
+        systemImage: String,
+        selected: Bool,
+        themes: ThemeManager,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(selected ? Color.white : themes.theme.primaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                // Room for «Desplazamiento» in the Duo's 360 pt popover.
+                .padding(.horizontal, 10)
+                .background(Capsule().fill(selected ? themes.theme.accent : themes.theme.background.opacity(0.45)))
+                .overlay(Capsule().strokeBorder(selected ? Color.clear : themes.theme.hairline, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @ViewBuilder
@@ -270,11 +373,11 @@ struct ThemePickerView: View {
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                         .fill(themes.theme.background.opacity(0.55))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                         .strokeBorder(themes.theme.hairline, lineWidth: 1)
                 )
         }
@@ -287,7 +390,7 @@ struct ThemePickerView: View {
             themes.theme = theme
         } label: {
             VStack(alignment: .leading, spacing: tall ? 12 : 10) {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                Capsule(style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: theme.swatchColors,
@@ -297,7 +400,7 @@ struct ThemePickerView: View {
                     )
                     .frame(height: tall ? 72 : 56)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        Capsule(style: .continuous)
                             .strokeBorder(
                                 themes.theme == theme ? theme.accent : themes.theme.hairline,
                                 lineWidth: themes.theme == theme ? 2.5 : 1
@@ -318,16 +421,17 @@ struct ThemePickerView: View {
             }
             .padding(tall ? 14 : 12)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                     .fill(themes.theme.card)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                     .strokeBorder(
                         themes.theme == theme ? themes.theme.accent.opacity(0.45) : themes.theme.hairline,
                         lineWidth: themes.theme == theme ? 1.5 : 1
                     )
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(theme.label)
@@ -336,12 +440,12 @@ struct ThemePickerView: View {
     }
 
     private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 20, style: .continuous)
+        RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
             .fill(themes.theme.card)
     }
 
     private var cardStroke: some View {
-        RoundedRectangle(cornerRadius: 20, style: .continuous)
+        RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
             .strokeBorder(themes.theme.hairline, lineWidth: 1)
     }
 }

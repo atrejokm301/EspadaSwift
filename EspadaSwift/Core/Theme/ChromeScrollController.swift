@@ -29,6 +29,10 @@ final class ChromeScrollController {
         }
     }
 
+    /// The book spread keeps the tab bar at all times: its pages leave room for the tab
+    /// rail, and the study tabs stay one tap away.
+    var keepsTabBarVisible = false
+
     /// Always show chrome (tab switch, open picker, etc.).
     func show() {
         setHidden(false)
@@ -79,6 +83,6 @@ extension View {
     func espadaChromeVisibility(_ chrome: ChromeScrollController) -> some View {
         self
             .toolbar(chrome.isHidden ? .hidden : .automatic, for: .navigationBar)
-            .toolbar(chrome.isHidden ? .hidden : .automatic, for: .tabBar)
+            .toolbar(chrome.isHidden && !chrome.keepsTabBarVisible ? .hidden : .automatic, for: .tabBar)
     }
 }

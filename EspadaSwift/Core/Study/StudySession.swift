@@ -117,9 +117,42 @@ final class StudySession {
     private var navigationTask: Task<Void, Never>?
     /// Debounced green-dot probes (never block reading).
     private var availabilityTask: Task<Void, Never>?
+    /// What each badge map was last probed for, whole (place or query, and the modules).
+    /// Dictionaries and lexicons are probed for the word alone: a verse tap that keeps the word
+    /// leaves their maps as they are (it re-probed 169 of Kevin's modules each time; the 76
+    /// commentaries depend on the verse).
+    private var probedAvailability: (commentary: AvailabilityKey?, dictionary: AvailabilityKey?, lexicon: AvailabilityKey?) = (nil, nil, nil)
+
+    /// One badge map's question: the place (commentaries) or query (dictionaries, lexicons),
+    /// the modules asked, and the catalog they came from (`ModuleStore.catalogGeneration`: a
+    /// module replaced under the same name keeps its path).
+    struct AvailabilityKey: Equatable {
+        let subject: String
+        let paths: [String]
+        let catalog: Int
+    }
+
+    /// The three questions behind the badges. Pure, so the rules can be tested: the
+    /// commentaries' depends on the verse, the dictionaries' on the Spanish word, the
+    /// lexicons' on the Strong code (or the word when there is none).
+    static func availabilityKeys(
+        book: Int, chapter: Int, verse: Int,
+        word: String, lexiconQuery: String,
+        commentaries: [String], dictionaries: [String], lexicons: [String],
+        catalog: Int
+    ) -> (commentary: AvailabilityKey, dictionary: AvailabilityKey, lexicon: AvailabilityKey) {
+        (
+            AvailabilityKey(subject: "\(book):\(chapter):\(verse)", paths: commentaries, catalog: catalog),
+            AvailabilityKey(subject: word, paths: dictionaries, catalog: catalog),
+            AvailabilityKey(subject: lexiconQuery, paths: lexicons, catalog: catalog)
+        )
+    }
     /// Dedupes concurrent reloads of the same chapter (BibleView.task + setActiveModule).
     private var loadingChapterKey: String?
-    private var lastPresentedChapterKey: String?
+    /// `path|book|chapter` of the verses in `chapterVerses` (nil when there are none).
+    /// The book spread keys its pages to it: during a chapter turn `book` and `chapter`
+    /// already name the next chapter while the verses on screen are still the last one's.
+    private(set) var lastPresentedChapterKey: String?
     /// Dedupes commentary reloads (session nav + CommentaryView.task).
     private var lastCommentaryKey: String?
 
@@ -1890,6 +1923,11 @@ final class StudySession {
         lexiconNeedsStrongsBible = false
         dictionaryAvailability = [:]
         lexiconAvailability = [:]
+        probedAvailability.dictionary = nil
+        probedAvailability.lexicon = nil
+        // A probe still running for the old word would put its badges back: replace it (the
+        // new one finds no word and keeps the commentaries' map when the verse is the same).
+        scheduleAvailabilityProbe()
         persist()
     }
 
@@ -2163,30 +2201,29 @@ final class StudySession {
     }
 
     /// Low-memory / jetsam pressure: drop non-essential study payloads (keep BCV + module paths).
+    ///
+    /// The chapter on screen stays whole, under its key, with the study verse's words: it is
+    /// what the reader shows, nothing loads it again, and it is small. Cut to the verses
+    /// around the selection, a long chapter ended early in the book view — after a page turn
+    /// the selection is still verse 1, so it ended at verse 9 — and the next page turn went
+    /// on to the next chapter (Kevin, 2026-12-06). Without its key, the book took the verses
+    /// still on screen during a chapter turn for the next chapter's. Its companion Spanish
+    /// text stays too: with the chapter kept, nothing would load that again either.
     @MainActor
     func handleMemoryPressure() {
         prefetchTask?.cancel()
         navigationTask?.cancel()
         availabilityTask?.cancel()
-        lastPresentedChapterKey = nil
         lastCommentaryKey = nil
         loadingChapterKey = nil
         store?.chapterCache.shrink(to: 2)
-        // Drop heavy chapter buffers; next scroll/reload refills them.
-        if chapterVerses.count > 40 {
-            // Keep a thin window around the current verse so the UI doesn't flash empty.
-            let lo = max(1, verse - 8)
-            let hi = verse + 8
-            chapterVerses = chapterVerses.filter { $0.verse >= lo && $0.verse <= hi }
-        }
-        selectedVerseTokens = []
         dictionaryResults = []
         lexiconEntry = nil
         commentaryEntries = []
-        companionVerseSpanish = [:]
         commentaryAvailability = [:]
         dictionaryAvailability = [:]
         lexiconAvailability = [:]
+        probedAvailability = (nil, nil, nil)
         store?.handleMemoryPressure()
     }
 
@@ -2628,8 +2665,9 @@ final class StudySession {
         }
     }
 
-    /// Probe study modules for badges (serial IO — safe for concurrent taps).
-    /// Prefer calling via `scheduleAvailabilityProbe()` so it never blocks reading.
+    /// Probe study modules for badges, off the panes' queue (see `ModuleStore.probeQueue`); a
+    /// map already probed for the same place or query is kept. Cancelling the task stops the
+    /// probe at the next module. Prefer calling via `scheduleAvailabilityProbe()`.
     @MainActor
     func refreshAvailability() async {
         guard let store else { return }
@@ -2660,34 +2698,50 @@ final class StudySession {
             ? []
             : store.modules(of: .lexicon).map(\.path)
 
-        // One serial pass on the store queue (async let was still serialized and thrashy).
-        let cmtMap = await store.probeAvailabilityAsync(
-            kind: .commentary, paths: cmtPaths,
-            book: b, chapter: c, verse: v, query: ""
+        let lexQuery = strongQ.isEmpty ? wordQ : strongQ
+        let keys = Self.availabilityKeys(
+            book: b, chapter: c, verse: v, word: wordQ, lexiconQuery: lexQuery,
+            commentaries: cmtPaths, dictionaries: dictPaths, lexicons: lexPaths,
+            catalog: store.catalogGeneration
         )
-        guard !Task.isCancelled else { return }
-        commentaryAvailability = cmtMap
 
-        if !dictPaths.isEmpty {
-            let dictMap = await store.probeAvailabilityAsync(
+        // One kind at a time on the probe queue (async let was still serialized and thrashy).
+        // A map is kept with its key only when the probe ran to the end and was sure of every
+        // module; otherwise the next probe asks again.
+        if probedAvailability.commentary != keys.commentary {
+            let probed = await store.probeAvailabilityAsync(
+                kind: .commentary, paths: cmtPaths,
+                book: b, chapter: c, verse: v, query: ""
+            )
+            guard !Task.isCancelled else { return }
+            commentaryAvailability = probed.found
+            probedAvailability.commentary = probed.unsure ? nil : keys.commentary
+        }
+
+        if dictPaths.isEmpty {
+            dictionaryAvailability = [:]
+            probedAvailability.dictionary = nil
+        } else if probedAvailability.dictionary != keys.dictionary {
+            let probed = await store.probeAvailabilityAsync(
                 kind: .dictionary, paths: dictPaths,
                 book: b, chapter: c, verse: v, query: wordQ
             )
             guard !Task.isCancelled else { return }
-            dictionaryAvailability = dictMap
-        } else {
-            dictionaryAvailability = [:]
+            dictionaryAvailability = probed.found
+            probedAvailability.dictionary = probed.unsure ? nil : keys.dictionary
         }
 
-        if !lexPaths.isEmpty {
-            let lexMap = await store.probeAvailabilityAsync(
+        if lexPaths.isEmpty {
+            lexiconAvailability = [:]
+            probedAvailability.lexicon = nil
+        } else if probedAvailability.lexicon != keys.lexicon {
+            let probed = await store.probeAvailabilityAsync(
                 kind: .lexicon, paths: lexPaths,
-                book: b, chapter: c, verse: v, query: strongQ.isEmpty ? wordQ : strongQ
+                book: b, chapter: c, verse: v, query: lexQuery
             )
             guard !Task.isCancelled else { return }
-            lexiconAvailability = lexMap
-        } else {
-            lexiconAvailability = [:]
+            lexiconAvailability = probed.found
+            probedAvailability.lexicon = probed.unsure ? nil : keys.lexicon
         }
     }
 

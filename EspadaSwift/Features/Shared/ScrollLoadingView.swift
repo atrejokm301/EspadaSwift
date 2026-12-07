@@ -4,6 +4,7 @@ import SwiftUI
 /// Scales up cleanly on iPad (regular width / pad idiom).
 struct ScrollLoadingView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.espadaWideWindow) private var wideWindow
 
     /// 0 = closed, 1 = fully open
     @State private var openAmount: CGFloat = 0
@@ -18,7 +19,7 @@ struct ScrollLoadingView: View {
 
     /// iPad / wide layout gets a larger, more centered scroll.
     private var isWide: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
     }
 
     private var scale: CGFloat { isWide ? 1.55 : 1.0 }

@@ -77,4 +77,32 @@ final class BibleBookAliasTests: XCTestCase {
         }
         XCTAssertEqual(verses, [43, 66, 28, 8], "got \(verses) from: \(plain)")
     }
+
+    /// The book names are folded once now; each key must name the book the old lookup found,
+    /// which folded all 66 names and abbreviations, in canon order, on every call.
+    func testCanonicalKeys_nameTheBookTheOldLoopFound() {
+        let fold = BibleBooks.normalizeBookKey
+        let keys = Set(BibleBooks.all.flatMap { [fold($0.name), fold($0.abbreviation)] })
+        XCTAssertEqual(Set(BibleBooks.canonicalKeyMap.keys), keys)
+        for key in keys {
+            var found: Int?
+            for b in BibleBooks.all {
+                if fold(b.name) == key { found = b.number; break }
+                if fold(b.abbreviation) == key { found = b.number; break }
+            }
+            XCTAssertEqual(BibleBooks.canonicalKeyMap[key], found, "«\(key)»")
+        }
+        for b in BibleBooks.all {
+            XCTAssertNotNil(BibleBooks.resolveBook(b.name), b.name)
+            XCTAssertNotNil(BibleBooks.resolveBook(b.abbreviation.uppercased()), b.abbreviation)
+        }
+    }
+
+    /// A lexicon entry is full of numbers, and the morphology filter asks about each one.
+    func testResolveBook_missesStayCheap() {
+        let tokens = (0..<20_000).map { "\($0 % 150):\($0 % 40)" }
+        let start = Date()
+        for token in tokens { XCTAssertNil(BibleBooks.resolveBook(token)) }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.0, "20 000 misses (the old lookup folded 132 names on each)")
+    }
 }

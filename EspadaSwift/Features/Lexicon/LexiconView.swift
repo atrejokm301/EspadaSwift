@@ -98,6 +98,7 @@ struct LexiconView: View {
                             submitSearch()
                         }
                         .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
                         .controlSize(.small)
                         if lookingUp {
                             LookupCancelButton {
@@ -376,11 +377,11 @@ struct LexiconView: View {
         .padding(ReadingMetrics.cardPadding(fontSize: themes.bodyFontSize))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                 .fill(themes.theme.card)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                 .strokeBorder(themes.theme.hairline, lineWidth: 1)
         )
         .listRowBackground(Color.clear)
@@ -452,11 +453,11 @@ struct LexiconView: View {
                 .padding(ReadingMetrics.cardPadding(fontSize: themes.bodyFontSize))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                         .fill(themes.theme.card)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                         .strokeBorder(themes.theme.hairline, lineWidth: 1)
                 )
                 .padding(.horizontal, 10)
@@ -702,11 +703,11 @@ struct LexiconView: View {
         .padding(ReadingMetrics.cardPadding(fontSize: themes.bodyFontSize))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                 .fill(themes.theme.accent.opacity(0.10))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                 .strokeBorder(themes.theme.accent.opacity(0.28), lineWidth: 1)
         )
     }

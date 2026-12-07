@@ -445,9 +445,10 @@ private struct EspadaThemedScreenModifier: ViewModifier {
 private struct EspadaFrostedSheetModifier: ViewModifier {
     @Environment(ThemeManager.self) private var themes
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.espadaWideWindow) private var wideWindow
 
     private var isWide: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
     }
 
     func body(content: Content) -> some View {
@@ -468,9 +469,10 @@ private struct EspadaFrostedSheetModifier: ViewModifier {
 private struct EspadaSolidSheetModifier: ViewModifier {
     @Environment(ThemeManager.self) private var themes
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.espadaWideWindow) private var wideWindow
 
     private var isWide: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
     }
 
     func body(content: Content) -> some View {

@@ -140,12 +140,23 @@ enum BibleBooks {
         let key = normalizeBookKey(raw)
         guard !key.isEmpty else { return nil }
         if let n = aliasMap[key] { return n }
-        for b in all {
-            if normalizeBookKey(b.name) == key { return b.number }
-            if normalizeBookKey(b.abbreviation) == key { return b.number }
-        }
-        return nil
+        return canonicalKeyMap[key]
     }
+
+    /// Every book's own name and abbreviation, folded as `normalizeBookKey` folds them; where
+    /// two fold alike, the first in canon order (name before abbreviation) keeps the key.
+    /// Folded once: `resolveBook` folded all 132 on every miss, and the morphology filter asks
+    /// it about every number in a lexicon entry — about two thirds of the time spent building
+    /// Multiléxico's long entries (sampled 2026-12-05).
+    static let canonicalKeyMap: [String: Int] = {
+        var map: [String: Int] = [:]
+        for b in all {
+            for key in [normalizeBookKey(b.name), normalizeBookKey(b.abbreviation)] where map[key] == nil {
+                map[key] = b.number
+            }
+        }
+        return map
+    }()
 
     /// Fold accents / punctuation for alias matching (same idea as Mac `normalize_book_key`).
     static func normalizeBookKey(_ s: String) -> String {

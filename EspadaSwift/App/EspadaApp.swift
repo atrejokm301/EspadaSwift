@@ -31,6 +31,8 @@ struct EspadaApp: App {
                         .zIndex(10)
                 }
             }
+            // iPhone Duo inner display / iPad: tells popovers and sheets they're in a wide window.
+            .espadaWideWindowFlag()
             .onAppear { themes.applySystemChrome() }
             .onChange(of: themes.theme) { _, _ in
                 themes.applySystemChrome()

@@ -74,3 +74,36 @@ final class VerseNumberGutterTests: XCTestCase {
         }
     }
 }
+
+/// «Copiar versículo» in the long-press sheet: the reader's verse text is no longer selectable
+/// (a tap must select the verse at once), so this is how a verse is copied.
+final class VerseCopyTextTests: XCTestCase {
+    func test_copiesTheVerse_thenWhereItIsFrom() {
+        XCTAssertEqual(
+            VerseCopyText.make(text: " Texto de prueba. ", reference: "Mateo 23:5", bible: "PRB"),
+            "Texto de prueba.\nMateo 23:5 (PRB)"
+        )
+    }
+
+    func test_withoutABibleName_theReferenceAlone() {
+        XCTAssertEqual(VerseCopyText.make(text: "Texto.", reference: "Juan 3:16", bible: nil), "Texto.\nJuan 3:16")
+        XCTAssertEqual(VerseCopyText.make(text: "Texto.", reference: "Juan 3:16", bible: "  "), "Texto.\nJuan 3:16")
+    }
+
+    func test_noText_noButton() {
+        XCTAssertNil(VerseCopyText.make(text: nil, reference: "Juan 3:16", bible: "PRB"))
+        XCTAssertNil(VerseCopyText.make(text: "  \n", reference: "Juan 3:16", bible: "PRB"))
+    }
+}
+
+@MainActor
+final class VerseCopyTextAsDrawnTests: XCTestCase {
+    func test_redLettersWithStrongNumbers_copyTheTextAsDrawn() {
+        // A red-letter verse tagged with Strong numbers (placeholder words): the copy is the
+        // text the reader draws, without the codes.
+        let raw = "<red>Palabra <num>G1234</num> verdad <num>G5678</num> luz.</red>"
+        let drawn = RedLetterText.runs(raw: raw, plainFallback: "", rtfCell: false).map(\.text).joined()
+        let copy = VerseCopyText.make(text: drawn, reference: "Mateo 23:5", bible: "PRB")
+        XCTAssertEqual(copy, "Palabra verdad luz.\nMateo 23:5 (PRB)")
+    }
+}

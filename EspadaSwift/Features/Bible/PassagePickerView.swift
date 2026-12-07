@@ -4,7 +4,8 @@ import SwiftUI
 /// Opens scrolled to the **currently open book** so nearby books are one flick away
 /// (e.g. Filipenses → Colosenses), never forced to start at Génesis.
 ///
-/// - **iPhone:** compact abbreviation grid → chapter grid.
+/// - **iPhone, and the iPhone Duo's popovers** (which stay in one half of the screen):
+///   compact abbreviation grid → chapter grid.
 /// - **iPad:** side-by-side books + chapters.
 struct PassagePickerView: View {
     let selectedBook: Int
@@ -25,8 +26,10 @@ struct PassagePickerView: View {
     private enum Stage { case books, chapters }
     private enum Testament: String, CaseIterable { case ot, nt }
 
+    /// Side by side needs about 560 pt. On the iPhone Duo the picker's popover gets about
+    /// 360–435, where the books column alone would take most of it.
     private var useSplitLayout: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWidePresentedLayout(horizontalSizeClass: horizontalSizeClass)
     }
 
     private var ot: [BibleBook] { BibleBooks.all.filter { $0.number <= 39 } }
@@ -143,7 +146,7 @@ struct PassagePickerView: View {
         }
     }
 
-    // MARK: - iPad
+    // MARK: - Split layout (iPad)
 
     private var splitLayout: some View {
         HStack(spacing: 0) {
@@ -394,16 +397,17 @@ struct PassagePickerView: View {
             .padding(.vertical, 6)
             .padding(.horizontal, 4)
             .background {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                Capsule(style: .continuous)
                     .fill(isFocused ? themes.theme.accent : themes.theme.card)
             }
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                Capsule(style: .continuous)
                     .strokeBorder(
                         isCurrent && !isFocused ? themes.theme.accent.opacity(0.5) : themes.theme.hairline,
                         lineWidth: isCurrent ? 1.5 : 1
                     )
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(book.name)
@@ -448,16 +452,17 @@ struct PassagePickerView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                Capsule(style: .continuous)
                     .fill(themes.theme.card)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                Capsule(style: .continuous)
                     .strokeBorder(
                         isFocused ? themes.theme.accent.opacity(0.55) : themes.theme.hairline,
                         lineWidth: isFocused ? 1.5 : 1
                     )
             )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(book.name)
@@ -475,16 +480,17 @@ struct PassagePickerView: View {
                 .foregroundStyle(selected ? Color.white : themes.theme.primaryText)
                 .frame(maxWidth: .infinity, minHeight: useSplitLayout ? 52 : 44)
                 .background {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    Capsule(style: .continuous)
                         .fill(selected ? themes.theme.accent : themes.theme.card)
                 }
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    Capsule(style: .continuous)
                         .strokeBorder(
                             selected ? Color.clear : themes.theme.hairline,
                             lineWidth: 1
                         )
                 )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Capítulo \(chapter)")

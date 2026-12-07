@@ -4,14 +4,19 @@ import SwiftUI
 struct RecentVersesMenu: View {
     @Environment(StudySession.self) private var session
     @Environment(ThemeManager.self) private var themes
+    @Environment(\.espadaToolHitArea) private var hitArea
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.espadaWideWindow) private var wideWindow
 
     var onOpen: (() -> Void)? = nil
+    /// The popover's edge that carries the arrow: `.top` opens below the button (the bar
+    /// over the list), `.leading` to its right (the book's tool rail at the left edge).
+    var arrowEdge: Edge = .top
 
     @State private var showList = false
 
     private var useWide: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
     }
 
     var body: some View {
@@ -23,7 +28,7 @@ struct RecentVersesMenu: View {
                 .font(.body.weight(.semibold))
                 .foregroundStyle(themes.theme.primaryText)
                 .frame(width: 38, height: 38)
-                .contentShape(Circle())
+                .contentShape(hitArea)
                 // Frosted glass pill (Kavsoft / Fitness+ floating control style).
                 .espadaGlassChip(shape: Circle(), liquid: true)
         }
@@ -31,7 +36,7 @@ struct RecentVersesMenu: View {
         .accessibilityLabel("Versículos recientes")
         .accessibilityHint("Muestra los últimos 10 versículos visitados")
         // Popover on the Button itself (not nested under GlassEffectContainer).
-        .popover(isPresented: $showList, arrowEdge: .top) {
+        .popover(isPresented: $showList, arrowEdge: arrowEdge) {
             RecentVersesListSheet(
                 onSelect: { entry in
                     session.openRecentVerse(entry)
@@ -45,9 +50,11 @@ struct RecentVersesMenu: View {
     }
 }
 
-private struct RecentVersesListSheet: View {
+/// Internal (not private) so tests can host it at the sizes the iPhone Duo gives a popover.
+struct RecentVersesListSheet: View {
     @Environment(StudySession.self) private var session
     @Environment(ThemeManager.self) private var themes
+    @Environment(\.espadaWideWindow) private var wideWindow
 
     let onSelect: (RecentVerse) -> Void
     let onDismiss: () -> Void
@@ -87,7 +94,7 @@ private struct RecentVersesListSheet: View {
             .espadaThemedScreen()
         }
         .espadaFrostedSheet()
-        .espadaSheetChrome(wide: EspadaAdaptive.isPadDevice)
+        .espadaSheetChrome(wide: EspadaAdaptive.prefersWidePresentation(wideWindow: wideWindow))
     }
 
     private func recentRow(_ entry: RecentVerse) -> some View {
@@ -134,11 +141,11 @@ private struct RecentVersesListSheet: View {
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                Capsule(style: .continuous)
                     .fill(isCurrent ? themes.theme.accent.opacity(0.12) : themes.theme.card)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                Capsule(style: .continuous)
                     .strokeBorder(
                         isCurrent ? themes.theme.accent.opacity(0.45) : themes.theme.hairline,
                         lineWidth: 1

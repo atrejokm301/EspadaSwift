@@ -216,10 +216,11 @@ struct EspadaGlassBackground: View {
     @Environment(ThemeManager.self) private var themes
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.espadaWideWindow) private var wideWindow
     var style: EspadaGlassStyle = .chrome
 
     private var isWide: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
     }
 
     var body: some View {
@@ -278,9 +279,10 @@ private struct EspadaGlassChromeBarModifier: ViewModifier {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(ThemeManager.self) private var themes
+    @Environment(\.espadaWideWindow) private var wideWindow
 
     private var isWide: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
     }
 
     func body(content: Content) -> some View {
@@ -352,9 +354,16 @@ private struct EspadaGlassButtonStyleModifier: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if reduceTransparency {
-            content.buttonStyle(.bordered)
+            content.buttonStyle(.bordered).buttonBorderShape(.capsule)
         } else {
             content.buttonStyle(.glass)
         }
     }
+}
+
+/// The app's shapes. Every control (buttons, tiles, chips, rows, search fields) is a capsule
+/// and every icon-only button a circle. Only a panel holding several lines (a card, a list,
+/// a text box) keeps corners, all this round.
+enum EspadaShape {
+    static let panelCorner: CGFloat = 24
 }

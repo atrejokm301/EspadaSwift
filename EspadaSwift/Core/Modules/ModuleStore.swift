@@ -6,6 +6,10 @@ import UIKit
 @Observable
 final class ModuleStore {
     private(set) var modules: [ModuleInfo] = []
+    /// Bumped each time the catalog is read again (scan, import, delete). A module replaced
+    /// under the same file name keeps its path, so whatever was learned from the paths alone
+    /// (the badge probes) has to be asked again.
+    @ObservationIgnored private(set) var catalogGeneration = 0
     private(set) var isScanning = false
     private(set) var lastError: String?
     private(set) var importProgress: Double?
@@ -19,6 +23,13 @@ final class ModuleStore {
     private let maxOpenPressure = 3
     /// Interactive module IO (chapter / commentary / dict). Utility was starving version switches.
     private let ioQueue = DispatchQueue(label: "com.asignaciondelcielo.espada.modules", qos: .userInitiated)
+    /// The badge probes (which modules have something for this verse or word) run here, each
+    /// module on a connection of its own, closed after: never queued with the panes' reads on
+    /// `ioQueue`, never holding `dbLock`, and never pushing the modules in use out of
+    /// `openDBs`. With Kevin's 633 modules one probe opens up to 245 files; with a copy of
+    /// them the probe after a verse tap ended at about 0.55 s here, against 1.4 s on `ioQueue`
+    /// (Mac simulator, 2026-12-05).
+    private let probeQueue = DispatchQueue(label: "com.asignaciondelcielo.espada.modules.probe", qos: .utility)
 
     // MARK: - Strong's reverse index
 
@@ -204,6 +215,7 @@ final class ModuleStore {
             }
             rebuildCache(from: list, dir: dir)
             modules = Self.sorted(list)
+            catalogGeneration &+= 1
             demotedDuplicatePaths = Self.demotedDuplicates(in: modules)
         } catch {
             lastError = error.localizedDescription
@@ -469,6 +481,7 @@ final class ModuleStore {
         metaCache.removeAll()
         saveMetaCache()
         modules = []
+        catalogGeneration &+= 1
     }
 
     // MARK: - Queries (thread-safe)
@@ -1014,20 +1027,38 @@ final class ModuleStore {
         try await onIOQueue { try self.lookupLexicon(modulePath: modulePath, strong: strong) }
     }
 
-    /// Probe which modules have content for the current study context (for dropdown badges).
-    func probeAvailability(
+    /// What a badge probe found. `unsure`: some module could not be read for a reason that
+    /// may pass (`ModuleDatabase.errorMayPass`); its `false` is a guess, not worth keeping.
+    struct ProbeResult: Sendable {
+        var found: [String: Bool] = [:]
+        var unsure = false
+    }
+
+    /// Whether each module has something for this place (commentaries) or query (dictionaries,
+    /// lexicons), for the dropdown badges. Each module is opened on its own connection and
+    /// closed again (see `probeQueue`). Stops before the next module once `isCancelled`, with
+    /// the modules probed so far. Static: it runs on `probeQueue`, outside `dbLock`, and must
+    /// not touch the store.
+    static func probeAvailability(
         kind: ModuleKind,
         paths: [String],
         book: Int,
         chapter: Int,
         verse: Int,
-        query: String
-    ) -> [String: Bool] {
-        var map: [String: Bool] = [:]
+        query: String,
+        isCancelled: () -> Bool = { false }
+    ) -> ProbeResult {
+        var result = ProbeResult()
         for path in paths {
+            if isCancelled() { break }
+            guard FileManager.default.fileExists(atPath: path) else {
+                result.found[path] = false
+                continue
+            }
             autoreleasepool {
                 do {
-                    map[path] = try withDatabase(path: path) { db in
+                    let db = try ModuleDatabase(path: path)
+                    result.found[path] = try {
                         switch kind {
                         case .commentary:
                             return try db.hasCommentaryHit(book: book, chapter: chapter, verse: verse)
@@ -1038,15 +1069,19 @@ final class ModuleStore {
                         case .bible, .reference:
                             return false
                         }
-                    }
+                    }()
                 } catch {
-                    map[path] = false
+                    result.found[path] = false
+                    if ModuleDatabase.errorMayPass(error) { result.unsure = true }
                 }
             }
         }
-        return map
+        return result
     }
 
+    /// `probeAvailability` on `probeQueue`. When the task that asked is cancelled the probe
+    /// stops before the next module and this returns the part probed so far: check
+    /// `Task.isCancelled` before keeping the answer.
     func probeAvailabilityAsync(
         kind: ModuleKind,
         paths: [String],
@@ -1054,13 +1089,21 @@ final class ModuleStore {
         chapter: Int,
         verse: Int,
         query: String
-    ) async -> [String: Bool] {
-        (try? await onIOQueue {
-            self.probeAvailability(
-                kind: kind, paths: paths,
-                book: book, chapter: chapter, verse: verse, query: query
-            )
-        }) ?? [:]
+    ) async -> ProbeResult {
+        let stop = ProbeStop()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                probeQueue.async {
+                    continuation.resume(returning: Self.probeAvailability(
+                        kind: kind, paths: paths,
+                        book: book, chapter: chapter, verse: verse, query: query,
+                        isCancelled: { stop.isSet }
+                    ))
+                }
+            }
+        } onCancel: {
+            stop.set()
+        }
     }
 
     // MARK: - Private
@@ -1242,5 +1285,24 @@ final class ModuleStore {
             }
         }
         return result
+    }
+}
+
+/// Set from the task that asked for a badge probe when it is cancelled (a new tap), read
+/// by the probe between modules.
+private final class ProbeStop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+
+    var isSet: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopped
+    }
+
+    func set() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
     }
 }

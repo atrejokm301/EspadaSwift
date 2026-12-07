@@ -6,6 +6,7 @@ struct BibleView: View {
     @Environment(ThemeManager.self) private var themes
     @Environment(ChromeScrollController.self) private var chrome
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.espadaWideWindow) private var wideWindow
 
     @State private var showPassagePicker = false
     @State private var showThemePicker = false
@@ -17,9 +18,23 @@ struct BibleView: View {
     /// Horizontal chapter morph (swipe left → next, right → previous) — not fling paging.
     @State private var chapterSwipe = ChapterSwipeMorphController()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Book spread (the Duo's inner display held open): its place, kept across chapter loads.
+    @State private var bookState = BookReaderState()
+    /// The reader can switch the book spread off and keep scrolling; remembered.
+    @AppStorage(BookLayoutPolicy.enabledKey) private var bookLayoutEnabled = true
+    @State private var contentSize: CGSize = .zero
 
     private var usePadChrome: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
+    }
+
+    /// The window can show the chapter as an open book (see `BookLayoutPolicy`).
+    private var bookLayoutAvailable: Bool {
+        BookLayoutPolicy.isAvailable(wideWindow: wideWindow, isPad: EspadaAdaptive.isPadDevice, size: contentSize)
+    }
+
+    private var bookLayoutActive: Bool {
+        bookLayoutEnabled && bookLayoutAvailable
     }
 
     private var chapterIdentity: String {
@@ -40,11 +55,35 @@ struct BibleView: View {
                         title: "Biblia",
                         message: err
                     )
+                    // Nothing here can bring hidden bars back: show them.
+                    .onAppear { chrome.show() }
+                } else if bookLayoutActive {
+                    BookSpreadView(state: bookState, studyMode: studyMode) { verse in
+                        highlightVerse = verse
+                    }
                 } else {
                     verseList
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // The whole window, bars and rails included: the same in book and list, so the
+            // choice between them never depends on the layout it makes.
+            .onGeometryChange(for: CGSize.self) { proxy in
+                let insets = proxy.safeAreaInsets
+                return CGSize(
+                    width: proxy.size.width + insets.leading + insets.trailing,
+                    height: proxy.size.height + insets.top + insets.bottom
+                )
+            } action: { size in
+                contentSize = size
+            }
+            // The book spread: its tools stand in a column at the left, clear of the pages.
+            .safeAreaInset(edge: .leading, spacing: 0) {
+                if bookLayoutActive {
+                    BookToolRail(studyMode: $studyMode, showCrossReferences: $showCrossReferences, book: bookState)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
+            }
             .safeAreaInset(edge: .top, spacing: 0) {
                 topChrome
             }
@@ -53,6 +92,8 @@ struct BibleView: View {
             .espadaThemedScreen()
             .navigationTitle("Biblia")
             .navigationBarTitleDisplayMode(.inline)
+            // The book spread has every tool in its rail: no bar over the pages.
+            .toolbar(bookLayoutActive ? .hidden : .automatic, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -62,9 +103,9 @@ struct BibleView: View {
                         Image(systemName: "paintpalette.fill")
                     }
                     .accessibilityLabel("Temas")
-                    // iPad: popover from the palette; iPhone: falls back to sheet
+                    // iPad and the Duo's inner display: popover from the palette; iPhone: falls back to sheet
                     .popover(isPresented: $showThemePicker, arrowEdge: .top) {
-                        ThemePickerView()
+                        ThemePickerView(closesForReadingView: bookLayoutAvailable)
                             .espadaThemePopoverFrame(wide: usePadChrome)
                             .presentationCompactAdaptation(.sheet)
                     }
@@ -90,6 +131,27 @@ struct BibleView: View {
             .onChange(of: showCrossReferences) { _, open in
                 if open { chrome.show() }
             }
+            .onChange(of: bookLayoutActive) { _, active in
+                chrome.keepsTabBarVisible = active
+                // The book never hides its tools, and the list starts with its bars out.
+                chrome.show()
+                if active {
+                    // Open the book where the list was being read.
+                    bookState.landing = .verse(bookState.listTopVerse ?? session.verse)
+                } else {
+                    // And the list where the book was open.
+                    bookState.handOffToList()
+                }
+            }
+            .onChange(of: chapterIdentity) { _, _ in
+                bookState.listTopVerse = nil
+            }
+            .onAppear {
+                chrome.keepsTabBarVisible = bookLayoutActive
+            }
+            .onDisappear {
+                chrome.keepsTabBarVisible = false
+            }
             .sheet(isPresented: $showCrossReferences) {
                 CrossReferenceSheet()
             }
@@ -97,9 +159,19 @@ struct BibleView: View {
                 get: { highlightVerse.map { IdentifiedVerse(id: $0) } },
                 set: { highlightVerse = $0?.id }
             )) { item in
+                let reference = BibleBooks.reference(book: session.book, chapter: session.chapter, verse: item.id)
                 HighlightSheet(
-                    reference: BibleBooks.reference(book: session.book, chapter: session.chapter, verse: item.id),
+                    reference: reference,
                     current: session.highlightColor(for: item.id),
+                    copyText: VerseCopyText.make(
+                        // As the reader shows it (no Strong codes, the red letters' text).
+                        text: session.chapterVerses.first(where: { $0.verse == item.id }).map { row in
+                            RedLetterText.runs(raw: row.body, plainFallback: row.plain, rtfCell: row.bodyIsRTF)
+                                .map(\.text).joined()
+                        },
+                        reference: reference,
+                        bible: store.modules.first(where: { $0.path == session.activeBiblePath })?.displayName
+                    ),
                     onPick: { color in
                         session.setHighlight(color, verse: item.id)
                     },
@@ -120,12 +192,14 @@ struct BibleView: View {
     @ViewBuilder
     private var topChrome: some View {
         VStack(spacing: 6) {
-            if let banner = session.contextBannerText {
+            // The book shows the banner itself, in its running heads' band (BookSpreadView).
+            if let banner = session.contextBannerText, !bookLayoutActive {
                 ContextBanner(text: banner) {
                     session.clearSelection()
                 }
             }
-            if !chrome.isHidden {
+            // The book spread keeps these tools in its rail.
+            if !chrome.isHidden, !bookLayoutActive {
                 controlBar
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -177,6 +251,16 @@ struct BibleView: View {
 
             Spacer(minLength: 4)
 
+            if bookLayoutAvailable {
+                glassIconPill(
+                    systemName: "book.pages",
+                    label: bookLayoutEnabled ? "Vista de libro activada" : "Vista de libro desactivada",
+                    emphasized: bookLayoutEnabled
+                ) {
+                    bookLayoutEnabled.toggle()
+                }
+            }
+
             glassIconPill(
                 systemName: studyMode ? "text.magnifyingglass" : "text.alignleft",
                 label: studyMode ? "Modo estudio activo" : "Modo lectura",
@@ -207,32 +291,13 @@ struct BibleView: View {
         return "\(name) \(session.chapter)"
     }
 
-    @ViewBuilder
     private func glassIconPill(
         systemName: String,
         label: String,
         emphasized: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            if emphasized {
-                Image(systemName: systemName)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(themes.theme.background)
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(themes.theme.primaryText))
-                    .contentShape(Circle())
-            } else {
-                Image(systemName: systemName)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(themes.theme.primaryText)
-                    .frame(width: 38, height: 38)
-                    .contentShape(Circle())
-                    .espadaGlassChip(shape: Circle(), liquid: true)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        GlassIconPill(systemName: systemName, label: label, emphasized: emphasized, action: action)
     }
 
     private var verseList: some View {
@@ -240,47 +305,16 @@ struct BibleView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(session.chapterVerses) { row in
-                        let studied = studyMode && row.verse == session.verse
                         // Section titles sit above their verse, outside its selection box;
                         // the scroll anchor covers both, so a jump to the verse shows them.
-                        VStack(alignment: .leading, spacing: 0) {
-                            if !row.headings.isEmpty {
-                                VerseHeadingsView(
-                                    titles: row.headings,
-                                    verse: row.verse,
-                                    tokens: studied ? session.selectedVerseTokens : nil,
-                                    opensChapter: row.verse == session.chapterVerses.first?.verse,
-                                    onSelect: { session.selectVerse(row.verse) }
-                                )
-                            }
-                            VerseRowView(
-                                row: row,
-                                isSelected: row.verse == session.verse,
-                                highlight: session.highlightColor(for: row.verse),
-                                tokens: studied ? session.selectedVerseTokens.verseBody : nil,
-                                studyMode: studied,
-                                onSelect: {
-                                    session.selectVerse(row.verse)
-                                },
-                                onHighlight: {
-                                    session.selectVerse(row.verse)
-                                    highlightVerse = row.verse
-                                }
-                            )
-                            if !row.trailing.isEmpty {
-                                // A title the last verse carries for the next chapter.
-                                VerseHeadingsView(
-                                    titles: row.trailing,
-                                    verse: row.verse,
-                                    tokens: nil,
-                                    opensChapter: false,
-                                    onSelect: { session.selectVerse(row.verse) }
-                                )
-                            }
+                        VerseBlockView(row: row, studyMode: studyMode) { verse in
+                            highlightVerse = verse
                         }
                         .id(row.verse)
                     }
                 }
+                // Lets the list report its top verse, so the book spread opens there.
+                .scrollTargetLayout()
                 .espadaReadingMargins(fontSize: themes.bodyFontSize)
                 .espadaTrackScrollForChrome(chrome)
             }
@@ -294,6 +328,18 @@ struct BibleView: View {
                 commitChapterSwipe(decision)
             }
             .id(chapterIdentity)
+            .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.3) { verses in
+                bookState.listTopVerse = verses.min()
+            }
+            .onAppear {
+                // Back from the book spread: open the list where the book was. Read a beat
+                // later, once the book has handed over (SwiftUI does not order the two).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    if let verse = bookState.takeListHandoff(chapter: session.lastPresentedChapterKey) {
+                        proxy.scrollTo(verse, anchor: .top)
+                    }
+                }
+            }
             .onChange(of: chapterIdentity) { _, _ in
                 // New chapter painted → materialize incoming morph.
                 if chapterSwipe.isCommitting || chapterSwipe.opacity < 1 {
@@ -359,15 +405,16 @@ struct BibleView: View {
         _ proxy: ScrollViewProxy,
         verse: Int,
         animated: Bool,
-        delay: TimeInterval = 0
+        delay: TimeInterval = 0,
+        anchor: UnitPoint = .center
     ) {
         let work = {
             if animated {
                 withAnimation(.easeOut(duration: 0.22)) {
-                    proxy.scrollTo(verse, anchor: .center)
+                    proxy.scrollTo(verse, anchor: anchor)
                 }
             } else {
-                proxy.scrollTo(verse, anchor: .center)
+                proxy.scrollTo(verse, anchor: anchor)
             }
         }
         if delay > 0 {
@@ -380,6 +427,57 @@ struct BibleView: View {
 
 private struct IdentifiedVerse: Identifiable {
     let id: Int
+}
+
+/// One verse as the reader draws it: the section titles above it, the verse, and a title
+/// it carries for the next chapter. The scrolling list and the book spread draw the same
+/// blocks, so a verse looks and behaves alike in both.
+struct VerseBlockView: View {
+    @Environment(StudySession.self) private var session
+
+    let row: VerseRow
+    let studyMode: Bool
+    /// Long-press: the verse is selected, then this opens the highlight sheet for it.
+    let onHighlight: (Int) -> Void
+
+    var body: some View {
+        let studied = studyMode && row.verse == session.verse
+        VStack(alignment: .leading, spacing: 0) {
+            if !row.headings.isEmpty {
+                VerseHeadingsView(
+                    titles: row.headings,
+                    verse: row.verse,
+                    tokens: studied ? session.selectedVerseTokens : nil,
+                    opensChapter: row.verse == session.chapterVerses.first?.verse,
+                    onSelect: { session.selectVerse(row.verse) }
+                )
+            }
+            VerseRowView(
+                row: row,
+                isSelected: row.verse == session.verse,
+                highlight: session.highlightColor(for: row.verse),
+                tokens: studied ? session.selectedVerseTokens.verseBody : nil,
+                studyMode: studied,
+                onSelect: {
+                    session.selectVerse(row.verse)
+                },
+                onHighlight: {
+                    session.selectVerse(row.verse)
+                    onHighlight(row.verse)
+                }
+            )
+            if !row.trailing.isEmpty {
+                // A title the last verse carries for the next chapter.
+                VerseHeadingsView(
+                    titles: row.trailing,
+                    verse: row.verse,
+                    tokens: nil,
+                    opensChapter: false,
+                    onSelect: { session.selectVerse(row.verse) }
+                )
+            }
+        }
+    }
 }
 
 struct VerseRowView: View {
@@ -395,6 +493,8 @@ struct VerseRowView: View {
     let onHighlight: () -> Void
 
     private let corner: CGFloat = 18
+    /// Space above the first line and below the last, inside the selection box.
+    static let verticalPadding: CGFloat = 5
 
     var body: some View {
         // One version only: never stack a second Bible (e.g. RV1960) under the active text.
@@ -405,7 +505,18 @@ struct VerseRowView: View {
                 } else {
                     // Global red-letter reading path (WOC from module markup)
                     // `body`: the verse without the section titles its cell stores.
-                    RedLetterText(raw: row.body, plainFallback: row.plain, verseNumber: row.verse, rtfCell: row.bodyIsRTF)
+                    // Not selectable: on iOS 27 a selectable text lays a UIKit selection
+                    // layer over itself, and its tap, double-tap and loupe recognizers meet
+                    // every finger first, so a tap selected the verse late or not at all
+                    // (Kevin, 2026-12-05, worst in the book). Copying is in the long-press
+                    // sheet (`HighlightSheet`).
+                    RedLetterText(
+                        raw: row.body,
+                        plainFallback: row.plain,
+                        allowsSelection: false,
+                        verseNumber: row.verse,
+                        rtfCell: row.bodyIsRTF
+                    )
                 }
             }
             .contentShape(Rectangle())
@@ -413,7 +524,7 @@ struct VerseRowView: View {
             .onLongPressGesture(minimumDuration: 0.35) { onHighlight() }
         }
         .padding(.horizontal, ReadingMetrics.rowInset(fontSize: themes.bodyFontSize))
-        .padding(.vertical, 5)
+        .padding(.vertical, Self.verticalPadding)
         .background(
             RoundedRectangle(cornerRadius: corner, style: .continuous)
                 .fill(backgroundFill)
@@ -422,6 +533,8 @@ struct VerseRowView: View {
             RoundedRectangle(cornerRadius: corner, style: .continuous)
                 .strokeBorder(isSelected ? themes.theme.selectionStroke : Color.clear, lineWidth: 1.25)
         )
+        // The verse text is not selectable: VoiceOver reaches highlighting and copying here.
+        .accessibilityAction(named: Text("Resaltar o copiar")) { onHighlight() }
     }
 
     private var backgroundFill: Color {

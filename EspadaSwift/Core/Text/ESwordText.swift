@@ -457,9 +457,11 @@ enum ESwordText {
 
         // Unwrap language tags — KEEP their text (lexicons / Hebrew OT / Greek NT).
         // Never delete <grk>…</grk> or <heb>…</heb> content (Mac does not either).
-        s = replace(s, pattern: #"(?is)<(?:grk|heb|lat|ara|syr|gra)(?:\s[^>]*)?>(.*?)</(?:grk|heb|lat|ara|syr|gra)>"#) { m in
-            " \(m[1]) "
-        }
+        // A match ends at a closing tag, so the text after the last one is left out of the
+        // search (same result): Multiléxico opens <heb>/<grk> hundreds of times without closing
+        // them, and from each the lazy scan ran on to the end of the entry — four fifths of
+        // building «hacer» (G4160), 2026-12-05.
+        s = unwrapLanguageTags(s)
 
         // Structural breaks → newlines (before entity decode / tag strip)
         s = replace(s, pattern: #"(?i)<br\s*/?>"#) { _ in "\n" }
@@ -669,6 +671,32 @@ enum ESwordText {
 
     // MARK: - Helpers
 
+    /// `<grk>λόγος</grk>` → ` λόγος `, for each pair, searched no further than the last
+    /// closing tag (see the call in `decodeModuleField`). The bound is a UTF-16 offset handed to
+    /// the regex, never a cut of the string, so the text is taken apart exactly as before.
+    static func unwrapLanguageTags(_ s: String) -> String {
+        guard let end = lastLanguageTagCloseUTF16(in: s) else { return s }
+        return replace(
+            s,
+            pattern: #"(?is)<(?:grk|heb|lat|ara|syr|gra)(?:\s[^>]*)?>(.*?)</(?:grk|heb|lat|ara|syr|gra)>"#,
+            within: NSRange(location: 0, length: end)
+        ) { m in
+            " \(m[1]) "
+        }
+    }
+
+    /// The UTF-16 offset where the last closing language tag (`</grk>`, `</heb>`…) ends; nil
+    /// when there is none.
+    static func lastLanguageTagCloseUTF16(in s: String) -> Int? {
+        let whole = NSRange(s.startIndex..., in: s)
+        guard let re = CompiledPatterns.regex(#"(?i)</(?:grk|heb|lat|ara|syr|gra)>"#) else { return whole.length }
+        var last: NSRange?
+        re.enumerateMatches(in: s, options: [], range: whole) { match, _, _ in
+            last = match?.range
+        }
+        return last.map { $0.location + $0.length }
+    }
+
     private static func stripTags(_ s: String) -> String {
         replace(s, pattern: #"<[^>]+>"#) { _ in " " }
     }
@@ -693,15 +721,17 @@ enum ESwordText {
         return t
     }
 
+    /// `within`: search only that part (UTF-16 offsets); the rest is kept as it is.
     private static func replace(
         _ input: String,
         pattern: String,
+        within: NSRange? = nil,
         handler: ([String]) -> String
     ) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
+        guard let regex = CompiledPatterns.regex(pattern) else {
             return input
         }
-        let nsRange = NSRange(input.startIndex..., in: input)
+        let nsRange = within ?? NSRange(input.startIndex..., in: input)
         var result = ""
         var last = input.startIndex
         regex.enumerateMatches(in: input, options: [], range: nsRange) { match, _, _ in
@@ -725,10 +755,7 @@ enum ESwordText {
     /// Extract color from `style="color:…"` or `color="…"` attributes.
     private static func spanAttributesLookLikeWOC(_ attrs: String) -> Bool {
         // style="color:#B34D4D" / color:#B34D4D / color = "red"
-        if let re = try? NSRegularExpression(
-            pattern: #"(?i)(?:^|[;\s"'])color\s*[:=]\s*["']?#?([0-9a-fA-F]{3,8}|[a-z]+)"#,
-            options: []
-        ) {
+        if let re = CompiledPatterns.regex(#"(?i)(?:^|[;\s"'])color\s*[:=]\s*["']?#?([0-9a-fA-F]{3,8}|[a-z]+)"#) {
             let ns = NSRange(attrs.startIndex..., in: attrs)
             if let match = re.firstMatch(in: attrs, options: [], range: ns),
                match.numberOfRanges > 1,
@@ -737,6 +764,30 @@ enum ESwordText {
             }
         }
         return false
+    }
+}
+
+/// Patterns compiled once and shared. The text pipeline compiled its pattern on every call —
+/// each `replace` pass, each `<span>` of a lexicon entry — about a tenth of building one of
+/// Multiléxico's long entries (2026-12-05). NSRegularExpression is immutable and safe to use
+/// from any thread. Only literal patterns come here, so the cache stays small. A pattern that
+/// does not compile is remembered too (nil): the two surrogate-pair passes of
+/// `decodeAllHTMLEntities` write `\u{FFFE}`, which ICU rejects, and failed on every call.
+enum CompiledPatterns {
+    private final class Store: @unchecked Sendable {
+        let lock = NSLock()
+        var compiled: [String: NSRegularExpression?] = [:]
+    }
+    private static let store = Store()
+
+    static func regex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression? {
+        let key = "\(options.rawValue)\u{1F}\(pattern)"
+        store.lock.lock()
+        defer { store.lock.unlock() }
+        if let known = store.compiled[key] { return known }
+        let made = try? NSRegularExpression(pattern: pattern, options: options)
+        store.compiled.updateValue(made, forKey: key)
+        return made
     }
 }
 

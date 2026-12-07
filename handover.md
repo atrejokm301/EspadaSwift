@@ -98,6 +98,31 @@ cd ~/EspadaSwift
 
 ## Session history (what shipped)
 
+### 2026-11-27 — TestFlight (paid team RV23UF9649)
+
+- **App Store Connect record** created by Kevin ("New App"), bundle ID `com.asignaciondelcielo.espada37swift`
+  (now permanent). The App Store "Prepare for Submission / Add for Review" page is **not** needed for TestFlight.
+- **Uploaded:** Espada 1.0.1 (build `202611280428`) with the 11 family starter modules embedded, marked
+  **internal testers only** (`testFlightInternalTestingOnly`), because the modules are copyrighted. It was processed and an
+  internal group "Familia" was set up. Install from TestFlight on a device has **not been confirmed yet**.
+- **Testers:** an internal tester must be an App Store Connect user on the team (Users and Access → **People**,
+  not Sandbox), must accept the email invite, and must be in the internal group. This build can never go to an
+  External Testing group. External testers need a separate build **without** modules (`UPLOAD=1 ./build-testflight.sh`),
+  and that build goes through Beta App Review.
+- **New files (uncommitted at time of writing):**
+  - `build-testflight.sh`: archive → export app-store-connect → check the IPA → upload only with `UPLOAD=1`.
+    `WITH_FAMILY_MODULES=1` embeds the modules and forces internal-only. The build number is a UTC timestamp. It uses the
+    Xcode account session; there is no API key.
+  - `EspadaSwift/PrivacyInfo.xcprivacy`: UserDefaults `CA92.1`, FileTimestamp `C617.1`, no tracking, no collected data.
+  - `project.yml`: `ITSAppUsesNonExemptEncryption: false`.
+  - `EspadaSwiftTests/AppStoreSubmissionTests.swift`: 3 tests. The full suite ran 477 tests, 0 failures, 27 skipped.
+- **Trap:** passing `PRODUCT_BUNDLE_IDENTIFIER` on the xcodebuild command line (as `build-release.sh` and
+  `build-family.sh` do) also stamps the app's ID onto `GRDB_GRDB.bundle`. App Store Connect rejects that (ITMS-90685).
+  The TestFlight script omits it and checks nested bundle IDs.
+- **Same bundle ID everywhere:** a TestFlight install replaces the dev build (iPhone/iPad) or the Ad Hoc family build. The
+  library stays, because the seeder skips a non-empty library. resign-apps will later put the dev build back. TestFlight
+  builds expire after 90 days.
+
 ### 2026-08-06 (major Grok session)
 
 #### A. Deployment target
@@ -202,6 +227,372 @@ Modules folder often used: `~/Downloads/for mac espada`
 
 ---
 
+## iPhone Duo (foldable) support — 2026-12-05
+
+- The inner display is regular × regular with the phone idiom, yet popover and sheet content still reads a
+  compact width. `.espadaWideWindowFlag()` at the WindowGroup root publishes `\.espadaWideWindow`, and every
+  wide/narrow decision takes it: `prefersWideChrome(horizontalSizeClass:wideWindow:)` and
+  `prefersWidePresentation(wideWindow:)` (the latter where the code used to check iPad alone).
+- **Popovers on the Duo have no minimum size.** The Duo keeps a popover or sheet inside one half of the screen.
+  Measured from Kevin's screenshot of TestFlight 202612052327: about 435 × 560 pt held sideways (x 21→456,
+  y 88→648). A forced minimum wider than that is clipped on both sides. `EspadaAdaptive.passagePopoverSize` and
+  `themePopoverSize` give a phone in a wide window no minimum, with an ideal of 360 × 500 (`duoPopoverIdeal`).
+  iPad and the other iPhones keep their sizes: passage 640 × 480 min and 720 × 560 ideal; theme 440 × 480 min and
+  520 × 540 ideal. (The earlier 520-pt Duo minimum, `passagePopoverMinSize`, is gone. It caused the clipping.)
+- **Popover content takes the phone layout on the Duo.** It reads a compact width there, and it only has half the
+  screen. `prefersWidePresentedLayout(horizontalSizeClass:)` (regular width or iPad) decides the passage
+  picker's split layout and the 🎨 panel's wide layout. `prefersWideChrome` still decides popover-or-sheet and
+  the outer chrome.
+- **`arrowEdge` names the popover's edge that carries the arrow** (probed on the iOS 27 simulator): `.leading`
+  opens to the right of the button, `.top` below it, `.bottom` above, `.trailing` to the left. If the preferred
+  size doesn't fit in that direction, UIKit slides the popover over its own button. That was Recientes from the
+  rail, with `.top`. Every popover from `BookToolRail` uses `.leading`; `RecentVersesMenu(arrowEdge:)` defaults
+  to `.top` for the bar over the list.
+- The presentation helpers are single modifier chains, not if/else, so folding doesn't rebuild an open picker.
+- Tests:
+  - `EspadaSwiftTests/EspadaAdaptiveTests.swift` (25 tests; run on both an iPhone and an iPad simulator).
+  - `EspadaSwiftTests/DuoPopoverFitTests.swift` (3 tests): Recientes, the passage picker and the 🎨 panel
+    must ask for no more than 360 × 560, 435 × 560 and 435 × 430 (`sizeThatFits`). Each fails on the old
+    minimums. Pictures with `TEST_RUNNER_ESPADA_BOOK_SNAPSHOT_DIR`. On the simulator, a `NavigationStack` in a
+    test window keeps the screen's 84-pt right inset clear even where the window reports none, so the test
+    window is made that much wider; the dark band at the right of those pictures is the simulator's.
+  - The simulator's screen is compact width, so a real Duo popover adapts to a sheet there. The device must
+    confirm placement.
+- Screenshots: `devicectl device capture screenshot` grabs the outer (primary) display. For the inner one, pass
+  `--display-unique-id` with the ID from `devicectl device info displays` (the live one has `active: true`).
+- Still to check on the device:
+  - [ ] Inner display upright: the book picker popover fits, and so does the RV60a version sheet.
+  - [ ] Fold and unfold with the book picker open: the picker stays and typed search text is kept (this is UIKit's
+        popover↔sheet switch; the tests only change SwiftUI's size classes).
+  - [ ] Inner display sideways: Recientes, the book picker and 🎨 from the rail open to the right of it, whole,
+        nothing cut off (fixed after Kevin's 202612052327 screenshot; not yet seen on the device).
+  - [ ] The root flag wiring is covered only by these device checks (no test hosts the app root).
+- Found on the device (2026-12-05, TestFlight 202612052250): held sideways, the RV60a version **sheet** is about
+  460 pt wide (left half), and its forced 520 pt minimum cut off both sides. The version sheet now gets the
+  popover minimum on iPad only.
+- Found on the device (TestFlight 202612052327): Recientes from the rail was cut off on both sides and slid
+  over its own button (the half-screen room against a 520-pt minimum, plus `arrowEdge: .top`). Fixed as above.
+
+## Shapes: pills and circles — 2026-12-05
+
+Kevin: "make everything rounded like vista de lectura pills" (after the rail's buttons became circles, which
+he liked). The rule (`EspadaShape` in `Core/Theme/EspadaGlass.swift`):
+- Every control is a `Capsule`: book tiles, chapter cells, the iPad list's book rows, Recientes rows, text-size
+  and font chips, theme swatches, search fields, the version list's chosen row, «Tema y tamaño», and bordered
+  buttons (`.buttonBorderShape(.capsule)`).
+- Icon-only buttons are circles, and so are the book rail's two text buttons (`BookToolRail.textCircle`).
+- A panel that holds several lines (cards, module lists, text boxes, theme tiles) keeps corners of
+  `EspadaShape.panelCorner` = 24.
+- Left as they were: the selected verse's box (18, it hugs the reading text), the list mode's word strip under
+  the bar (a full-width band, not a control) and the loading scroll's paper.
+- The Library's 🎨 popover now hangs from the «Tema y tamaño» row's arrows (`attachmentAnchor: .point(.trailing)`,
+  `arrowEdge: .trailing`: it opens to their left with the screen's full height). It hung from the whole screen,
+  and below the row a sideways iPad or Duo has only about 250 pt (third review).
+- Tiles, chips and rows take taps on their whole frame (`.contentShape(Rectangle())`); a capsule alone leaves its
+  corners dead. The chosen row in the version list keeps 8 pt off the sheet's edges.
+- Five quick text sizes everywhere (14, 18, 24, 32, 50): six in iPad's half-width card made upright ovals.
+- **Tool rail taps (build 202612060139):** each rail button takes taps across the rail and the page edge
+  beside it (x 0–92) and halfway into the 10 pt gap to the next (`BookToolRail.hitArea`, a `ToolHitArea`
+  passed down as `\.espadaToolHitArea`); the bar over the list keeps plain circles; the gaps between groups
+  still swallow taps across that width. Tests: `BookToolRailHitAreaTests`. Kevin: "that is good". It was a
+  guess at "it isn't as responsive", which turned out to be the verse taps below.
+- **Verse taps in study mode (Kevin 2026-12-05: in Libro selecting a verse to look its words up "never changes,
+  and if it does take forever"; in the list "it still does lag but just a bit"). Two causes, both fixed in
+  TestFlight 202612060247. Kevin on the Duo: "yes its better" (2026-12-05 ~22:00), then "keep working on the
+  apps performance":**
+  1. *Selection layer.* `RedLetterText` had `.textSelection(.enabled)`, and on iOS 27 that lays a UIKit
+     `TextSelectionInteractionView` over every verse on screen (UITextTapRecognizer ×2, tap-and-a-half, loupe):
+     every finger met it before the verse's `onTapGesture`. Same in the book and the list. Now
+     `VerseRowView` passes `allowsSelection: false`; copying moved to the long-press sheet's bar
+     («Copiar versículo», `VerseCopyText`: the verse, then «Mateo 23:5 (RV60a)»). Partial-verse selection,
+     Look Up and Translate on verse text are gone (StudyPeekSheet, lexicon and notes keep selection).
+     Test: `test_verseText_carriesNoTextSelectionLayer_inTheBookOrTheList` (with a positive control; fails
+     with selection back on).
+  2. *Book only: the study verse jumped.* The verse open for study was never cut (`breaks(inTexts:)` only cuts
+     inside a text of 3+ lines, and the study verse is a text per word), so a tapped verse that ran over a
+     page moved whole to the next page, leaving a blank under the finger, or turned the spread by itself. Now
+     it is cut between its rows of words (`BookPagination.rowBreaks`), unless it has section titles over it
+     (a cut could strand the title). Real RV60a Mateo 23: taps 1–5 all stay on spread 0 (before: tap 5
+     turned to spread 1). Tests: `test_rowBreaks_*`, `test_studyTap_onAVerseRunningOverThePages_keepsItWhereItWasTapped`
+     (fails with the old rule). The pages still re-cut on every study tap (the study verse is taller). The
+     tests check the page a verse begins on, not how far it moves on it: when the verse left behind is above
+     the tapped one on the spread, it shrinks and slides the tapped verse up a line or so (across the page if
+     the tapped verse begins near a page's top). If Kevin says "it still moves", that is the lead.
+  - Measured and ruled out (simulator, Debug, Kevin's own modules copied to a scratch folder via
+    `ESPADA_PROBE_DIR`): main-thread cost per tap 50–90 ms in the book, 35–95 ms in the list; panes settled in
+    ~230 ms in both. The per-tap work is not what differs. Probes: `test_probe_realModules_verseTap_bookVsList`,
+    `test_probe_realChapter_studyTaps_whereTheBookGoes` (skipped without the modules).
+  - Still true, a lead if it lags: a tap re-renders every verse view (each reads `session.verse`), including
+    the book's hidden measuring column.
+  - Code review found one Major, fixed: with the study verse cut, tapping the lines a
+    verse carries over from the spread before turned the book back to where the verse begins
+    (`spreadToShow` resolves a verse to its first page). `spreadToShow` now takes `current`: while the selected
+    verse still shows on the spread that was on screen, that spread stays
+    (`test_spreadToShow_keep_tappedLinesCarriedOver_stayOnTheirSpread`,
+    `test_studyTap_onLinesCarriedOverFromTheSpreadBefore_staysOnThisSpread`, which fails without it). Also fixed:
+    row cuts only when the words are actually drawn in rows (tokens loaded); a study verse with titles before
+    *or after* it (the next chapter's) stays whole; the copy is the text as drawn
+    (`RedLetterText.runs`, no Strong codes); VoiceOver action «Resaltar o copiar» on each verse; the sheet test
+    now finds the copy button in the bar; `test_hitArea_endsBeforeThePageText` ties the rail's 92 pt hit area
+    to the text's 96 pt start. Left as is: the copy's reference comes from the session's place (as the sheet's
+    title and the highlight do), and a verse longer than a whole spread still anchors to where it begins.
+  - After 202612060247 (in the next build): the copy collapses the double spaces the drawn text leaves where a
+    Strong code was dropped (red-letter Bibles with Strong numbers; RV60a copies clean already).
+    `VerseCopyTextAsDrawnTests`.
+  - Unverified: the VoiceOver action «Resaltar o copiar» was never exercised; nothing here sent a real touch.
+- Known, not fixed: turning the phone with 🎨 open can still take its button away (opened upright from the bar,
+  then sideways: the bar hides; or the rail's panel, then upright). The panel just goes.
+- `espadaGlassButtonStyle()` has no callers today; its fallback is capsule-shaped for when it gets one.
+
+## Book spread on the Duo's inner display — 2026-12-05
+
+Kevin asked for Kindle-style reading on the inner display: held open sideways, the chapter shows as two pages.
+Upright, on the outer display and on every other device, the normal scrolling list stays.
+
+- **Choice:** Libro or Desplazamiento, in 🎨 Apariencia → «Vista de lectura» and on the 📖 button. Both use
+  `@AppStorage(BookLayoutPolicy.enabledKey)` = `espada.bookLayout`, on by default. When the book shows:
+  `BookLayoutPolicy.isAvailable` (a wide window, not an iPad, wider than tall).
+- **Files:**
+  - `Features/Bible/BookLayout.swift`: the pure logic (pagination, landings, running heads, geometry).
+  - `BookSpreadView.swift`: the view, plus `BookReaderState`, which outlives the view across chapter loads.
+  - `BookToolRail.swift`: the tool column at the left.
+  - Small edits to `BibleView`, `ChapterSwipeMorph` (`commit(_:)`), `StudySession`
+    (`lastPresentedChapterKey` is `private(set)`), `ChromeScrollController` (`keepsTabBarVisible`) and
+    `ThemePickerView`.
+- **Pages fill like a book:** a hidden pass measures every verse at the page width and reads its line extents
+  (`Text.LayoutKey`). A page may end between two lines of one text, keeping 2 lines above and 1 below, and never
+  through another text's line. Each page is a clipped window onto one long column.
+- **Not possible in SwiftUI:** justified text and hyphenation. The text is ragged-right, and Kevin was told.
+- **Tools (Kevin's ask after trying build 202612052250):** they no longer hide and show over the text. In book
+  mode the navigation bar is hidden and every tool stands in `BookToolRail` at the left edge: book and chapter,
+  recent verses, cross references, the Bible, 🎨, book and study toggles, ‹ ›. The rail mirrors the system tab
+  rail at the right. It reaches the pages as a leading `.safeAreaInset`, and the pages read it as
+  `safeAreaInsets.leading`. The rail's tap-swallowing background covers only its 60-pt button column, so the
+  page-turn strip beside it (x 0–16 and 76–92) still turns the page.
+- **Word/Strong banner in book mode:** drawn by `BookSpreadView.selectionBanner` in the running heads' band,
+  centred on the spine, one line, with a ✕ that clears the selection. The heads fade out while it shows. Its
+  Dynamic Type stops at `.large`: the band is sized for the heads' fixed 11 pt, and a bigger banner spilled onto
+  the first line.
+  `BibleView.topChrome` no longer shows it in book mode. A render test checks that the text area doesn't change
+  when a long word is selected.
+- **🎨 Libro/Desplazamiento:** where the choice takes away the button the panel opened from (the rail; the
+  list's bar while the book can show), `ThemePickerView(closesForReadingView:)` closes the panel and applies the
+  choice in `onDisappear`, once it is gone. The first fix called `dismiss()` and wrote the setting in the same
+  update, which still pulled the anchor away mid-close (second review). Elsewhere (Biblioteca, the inner display
+  upright) the choice applies at once and the panel stays open.
+- **Book or list is decided on the whole window:** `BibleView.onGeometryChange` reports the size plus the safe
+  area, which is the same in both modes. The size inside the safe area changed with the switch itself.
+- **Every rail button is a circle** (Kevin: "make them circles !!", 2026-12-05). The icon buttons are 38 pt.
+  The book-and-chapter and Bible buttons are 48 pt (`BookToolRail.textCircle`): «Mt» over «23» on a filled
+  circle, and the version's short name (`displayName`, e.g. «RV60a») or the books icon while none is chosen.
+  `ModulePickerMenu(compact: true)` draws that circle; everywhere else it is the usual pill.
+  `test_toolRail_bibleButton_staysACircle_whateverTheName` checks it stays 48 × 48 for short, long and missing
+  names (a title with no short name is cut to «Una ver…»).
+- **Turns:** swipe, or tap a page's outer edge. A turn over a chapter's edge is tracked
+  (`beginChapterTurn`): turned back, the previous chapter opens on its last spread. That spread stays through
+  re-layouts until a page is turned, even if the chapter still on screen is measured again meanwhile. A verse or
+  start landing clears that pin (`pinnedToEnd`), and a cancelled turn only reverts if it is back at the chapter
+  it left (`cancelChapterTurn(backAt:)`).
+- **Window insets** are kept in `BookReaderState`, and nothing is laid out before they are known. That avoids a
+  provisional layout that moved the landing.
+- **Tests:**
+  - `EspadaSwiftTests/BookLayoutTests.swift`: pure logic and `BookReaderStateTests`.
+  - `BookSpreadRenderTests.swift`: hosts the spread at 951 × 669, and a whole `BibleView` in book mode with
+    placeholder verses from the chapter cache. Pass `TEST_RUNNER_ESPADA_BOOK_SNAPSHOT_DIR=<dir>` to xcodebuild
+    to save pictures.
+  - The simulator can't be unfolded from the command line, so these hosted tests stand in for it.
+- **Device probe:** launch a dev build with `-EspadaBookProbe YES`. It writes the fold regions and insets to
+  `Library/Caches/book-probe.log`.
+- **Still to check on the device:**
+  - [ ] The tool rail and its popovers.
+  - [ ] Whether the right-edge page tap still works beside the system tab rail.
+  - [ ] Turning back across a chapter lands on its last page.
+  - [ ] The version sheet is no longer clipped.
+  - [ ] The word banner sits in the heads' band clear of the status bar, and ✕ clears it.
+  - [ ] A tap just beside the rail turns the page back.
+  - [ ] Switching Libro/Desplazamiento from 🎨 closes the panel and switches cleanly.
+  - [ ] The fold's crease doesn't cut through the word banner (it is centred on the spine). If it does, move it
+        over one page's head.
+  - [ ] Biblioteca → «Tema y tamaño» on the inner display, sideways and upright: the panel opens to the left of
+        the row's arrows, whole.
+  - [ ] Study mode in Libro: a tap on a verse selects it at once, words tappable, and it stays where it was
+        tapped (also one that runs over the page). In the list: no lag on a verse tap.
+  - [ ] Long-press a verse → the sheet's copy icon (top right) copies «verse + Mateo 23:5 (RV60a)»; the sheet
+        is laid out right on the Duo (the simulator laid its bar out oddly, in a window wider than its screen).
+  - [ ] The ✕ of the word banner still clears it, and the rail buttons still take near-misses.
+
+### Page turns skipping to the next chapter — 2026-12-06
+
+Kevin (Duo, TestFlight 202612061330) reported two things:
+- A page turn "goes to the next chapter instead of the continuation of the chapter", with swipes and with the
+  rail's ‹ ›.
+- "sometimes when it does get to the end of the chapter it gets stuck and does not go to the next chapter
+  regardless of what I do".
+
+On TestFlight as Espada 1.0.1 (202612070331), uploaded 2026-12-06 22:33 (internal only, family modules). Nothing
+below has been tried on the phone yet. Everything was found and checked in the simulator. A first upload try at
+22:06 stopped at the export with "No Accounts" while the Mac's screen was locked, and Xcode's account list then
+read empty. After Kevin unlocked the Mac and signed in again, it went up.
+
+**Kevin on the Duo, same evening:** "it is working better"; "So far nothing is being skipped but will keep looking
+out for bugs", then: "no skipping or getting stuck".
+
+**Backup:** `~/Documents/EspadaSwift-backups/2026-12-06-page-turns.tar.gz` (untracked files, a patch against b2358d6,
+this file). A restore into a clean copy matched the working tree.
+
+- **Likely cause 1, a memory warning (reproduced by sending one in the simulator; whether one reached the Duo is
+  unknown, since warnings leave no report):**
+  - `StudySession.handleMemoryPressure()` cut a chapter of more than 40 verses to the 17 around the selected
+    verse, set `lastPresentedChapterKey` to nil and cleared the study verse's tokens. Nothing loaded the
+    chapter again.
+  - After page turns the selection is still verse 1, so the book paginated the chapter as verses 1–9: "Fin del
+    capítulo", and the next turn went to the next chapter. With his RV60a, Mateo 24 (51 verses) went from 20
+    pages to 4.
+  - Without its key, the book also took the old chapter's verses for the next chapter's during a turn.
+  - Fix: the memory warning keeps the chapter on screen whole, with its key, its tokens and its companion
+    Spanish text. Caches still drop.
+- **Cause 2, the arrows:** the rail's ‹ › were «Capítulo anterior/siguiente». In the book they now turn pages
+  («Página anterior/siguiente»): `BookReaderState.turnPage`, the same path as a tap on a page edge.
+  - The turn logic moved from `BookSpreadView` into `BookReaderState` (`turnPage`, `performTurn`, `settleMorph`,
+    the key helpers) so the rail can reach it.
+  - The list's toolbar keeps its chapter chevrons.
+- **Likely cause 3, for "stuck": swipes on blank parts of the page did nothing (reproduced with real touches):**
+  - Only the text took a swipe. Dead areas were under a page's last lines, all of the right page when a chapter
+    ends on the left one, and the 56-pt gutter between the pages on every spread.
+  - A chapter's last spread is mostly blank, which fits "stuck at the end".
+  - It doesn't explain everything: the old › called `nextChapter()` directly, so if Kevin pressed it while
+    stuck, it should have worked.
+  - Fix: `.contentShape(Rectangle())` on the whole spread, before `.espadaChapterSwipeMorph`.
+- **From the code review:**
+  - **A chapter without pages:** one the Bible lacks (NT-only Bible, back from Mt 1), or a failed load. The screen
+    shows a message instead of pages, so a turn into it never lands and its fade would block every later tap.
+    `turnPage` skips the fade there, and the arrows go on by chapter (`showsMessageInsteadOfPages`, the same test
+    `BibleView` uses). With no Bible chosen, the arrows do nothing.
+  - **No turn while another chapter loads** (`presentedKey == requestedKey` guard). With Reduce Motion a second
+    tap used to skip a chapter.
+- **Tests** (each fails with its fix reverted):
+  - `test_memoryWarning_keepsTheWholeChapter_andThePlaceInTheBook`
+  - `test_turnPage_turnsWithinTheChapter_overItsEdges_andThePageComesBack`
+  - `test_turnPage_atTheBiblesFirstAndLastPage_staysPut_andThePageComesBack`
+  - `test_turnPage_whileTheNextChapterLoads_doesNotTurnAgain`
+  - `test_turnPage_intoAChapterWithoutPages_theArrowsStillGoOn`
+  - `test_turnPage_withNoBibleChosen_staysPut`
+  - `test_bibleScreen_bookView_railArrows_turnPages_notChapters`
+  - `test_swipe_onABlankPartOfThePage_turnsIt`
+  - `test_swipe_inALongChapter_turnsOneSpreadAtATime`
+  - Also `test_probe_realBibleScreen_pageWalk`, which walks Kevin's RV60a with his study modules
+    (`ESPADA_PROBE_DIR`). Options: `ESPADA_WALK_START=40:24`, `ESPADA_WALK_STEPS`, `ESPADA_WALK_MEMORY_AT=<step>`,
+    or `ESPADA_WALK_MEMORY_DURING=1 ESPADA_WALK_MEMORY_EVERY=<n>`.
+  - Full suite: 632 tests, 0 failures, 35 skipped (they need module files).
+- **Real touches in hosted tests:** `SyntheticFinger` (end of `BookSpreadRenderTests.swift`) builds IOHIDEvent
+  digitizer events and hands them to `UIApplication._enqueueHIDEvent` with the window's `_contextId`, as WebKit's
+  test runner does. They go through UIKit's hit-testing and SwiftUI's gesture recognizers.
+  - The iPhone Duo simulator's screen is the folded one, 466 × 678 pt, and touches only land on it. Move the
+    window left (`frame.origin.x`) to reach its right half.
+- **Accessibility in hosted tests:** `_AXSSetAutomationEnabled(1)` from `/usr/lib/libAccessibility.dylib`
+  makes SwiftUI build its accessibility tree in the unit-test host, so buttons (`accessibilityActivate()`) and
+  custom actions can be run. The tests put it back as it was (`_AXSAutomationEnabled`).
+- **The simulator stalls for about 3 s** the first time a test process draws the glass and blur effects
+  (shader compilation). The stall moves around: a page tap during it is dropped on purpose, since a turn is
+  still under way. The tests read the footer only once it has stopped changing (`settledFooter`) and wait
+  generously.
+- **Seen, not fixed:** a section title of three or more lines can be cut between its lines, leaving its last
+  line alone at the top of the next page (Mateo 23:37, «…13.34-35)»).
+
+## Study panes with the full library — 2026-12-05
+
+> **On TestFlight as Espada 1.0.1 (202612061330)**, uploaded 2026-12-06 08:33 (internal only, family modules).
+> A first try at 23:38 the night before stopped at the export step with "No Accounts", so nothing was sent. The
+> Mac's screen was locked then and Xcode's account list (`DVTDeveloperAccountManagerAppleIDLists` →
+> `IDE.Identifiers.Prod`) read empty. At the upload that worked, the screen was unlocked and the list had one
+> account. Kevin had unlocked the Mac and checked Xcode → Settings → Accounts in between, so which of the two
+> mattered is still unknown.
+
+Kevin after 202612060247: "keep working on the apps performance" (and no more reports). All numbers below
+are from the Mac simulator, optimized build, no sampler attached, using an APFS clone of his phone's library
+(633 modules: 300 Bibles, 76 commentaries, 129 dictionaries, 40 lexicons). The Strong index is open and
+Multiléxico's section titles are learned, as on the phone. Use them as ratios only: nothing here was timed on
+the phone.
+
+- **Why word taps were slow with his library:**
+  - Multiléxico's entries for common words are huge: G3588 997 KB, G846 321 KB, G3956 210 KB, G4314 132 KB.
+  - Building one entry ran the text pipeline over up to 200 KB, twice (the plain text and the sections).
+  - `BibleBooks.resolveBook` folded all 132 book names on every miss. The morphology filter asks it about every
+    number in an entry, which made it about two thirds of the build. Now a table folded once
+    (`canonicalKeyMap`).
+  - Multiléxico opens `<heb>`/`<grk>` hundreds of times without closing them. The language-tag pass scanned to
+    the end of the entry from each one, which was 81% of «hacer» (G4160). It now stops at the last closing
+    tag, with the same output (`ESwordText.unwrapLanguageTags`).
+  - Every `replace` pass and every `<span>` compiled its pattern again. `CompiledPatterns` caches them,
+    failures included.
+  - The badge probe (245 study modules) ran on the panes' queue. It now has its own queue and connections,
+    stops when the tap that asked is cancelled, and skips kinds whose verse or word didn't change.
+- **Before → after** (Mateo 23:5, RV60a, Multiléxico, Libro; the list view is the same within ~10%):
+
+  | | Before | After |
+  |--|--|--|
+  | «Antes» → lexicon in | 790 ms | 254 ms |
+  | «hacen» | 753 | 185 |
+  | «todas» | 1225 | 298 |
+  | «sus» | 967 | 284 |
+  | «obras» (G2041) | 395 | 136 |
+  | «para» | 1103 | 265 |
+  | Verse, then a word after 0.15 / 0.6 / 1.2 s | 1046 / 640 / 985 | 269 / 271 / 277 |
+  | Verse tap → panes in | 195 | 128 |
+  | Verse tap → badges done | ~1380 (probe on the panes' queue) | ~470 |
+
+  The "before" column is the same test with the three text fixes reverted (the probe fix stayed in). The badge
+  figure comes from the earlier run, before the probe moved.
+- **Building one entry, stage by stage** (`test_probe_perf_lexiconEntries`): G3956 348 → 229 ms, G3588 342 → 222,
+  G4160 376 → 119, G1161 195 → 136. These "before" values were measured with the book-name fix already in, so
+  they show only the pattern cache and the language-tag fix; the book-name fix had already taken about two
+  thirds off before that. Most of what is left is decoding the sections (~70%), the morphology token scan (~20%)
+  and the whitespace passes.
+- **How to measure again:** `EspadaSwiftTests/PerformanceProbeTests.swift`. It is skipped unless
+  `TEST_RUNNER_ESPADA_FULL_LIBRARY_DIR` names a folder holding `Modules/`, `module-meta-cache.json` and
+  `strong-index.sqlite*` (an APFS clone of the backup; never commit it).
+  - Pick the phases with `TEST_RUNNER_ESPADA_PERF_PHASES`: `fullbook,fulllist,fullpause,fullword` or
+    `lexentries`.
+  - Add `-derivedDataPath <scratch> SWIFT_OPTIMIZATION_LEVEL=-O`.
+  - `TEST_RUNNER_ESPADA_PERF_HANDSHAKE=1` waits on ready/go files so `/usr/bin/sample` can attach. A
+    sampler roughly doubles the times, so never compare a sampled run with an unsampled one.
+- **Code review (2026-12-05): approved with comments.** No blocker or major issue. Fixed after it:
+  - Answers that may be wrong next time are not kept. If a module was busy, locked, failed to read, or could
+    not be opened (`ModuleDatabase.errorMayPass`), the probe says `unsure`, and the map is shown without
+    remembering its key.
+  - The badge keys compare the real path lists (no more `hashValue`) and include
+    `ModuleStore.catalogGeneration`, which goes up on every scan. A module re-imported under the same name
+    gets probed again.
+  - `probeAvailability` is static (it must not touch the store from `probeQueue`), and a missing file is
+    skipped before opening it.
+  - `clearSelection()` replaces a probe still running, so the old word's badges can't come back after ✕.
+  - Tested: `probeAvailability`'s `unsure`, the key rules (`StudySession.availabilityKeys`) and the catalog
+    count. Checked by reading only: that `refreshAvailability` keeps no key for an `unsure` map, and the
+    reschedule in `clearSelection()`. Thread Sanitizer run on `ESwordTextTests` + `AvailabilityProbeTests`:
+    no reports.
+  - Re-measured on the final tree (phases `unsure,fullbook,fullword,fullpause,langcheck`): every number within
+    about 20 ms of the table above (badges done 460 ms); 908 real rows, 0 differ. No module in his library
+    makes the probe `unsure` (76 commentaries, 129 dictionaries, 40 lexicons).
+  - Seen there, not changed: the dictionary badge probe takes about 1.8 s for his 129 dictionaries (one word,
+    Mac). It runs after the panes, in the background, and stops on the next tap, so it delays only the
+    dictionary badges. Worth a look next.
+  - The language-tag bound is a UTF-16 range given to the regex, never a cut of the string, so a combining mark
+    after the last `</…>` can't move it. Checked against the whole-text search on 908 real rows: 0 differ.
+- **Found, not changed:**
+  - The two surrogate-pair passes in `decodeAllHTMLEntities` write `\u{FFFE}` inside raw strings, which ICU
+    rejects, so they never ran. An entity for half of a surrogate pair would leave `\u{FFFE}D83D` in the text.
+  - «ser» in «ser vistos» has no code of its own (the twin tags the verb on «vistos»), so the lexicon shows
+    its note.
+- **Next, measured but not done:**
+  - Build the entry off `ioQueue` (fetch the raw cell there, decode elsewhere), so one big entry can't hold up
+    the next tap's reads.
+  - Decode the plain text and the sections in parallel, or each section in parallel.
+  - Cache built entries.
+  - Cache `rankedInterlinearModules`: about 17 ms of main thread per word tap with 300 Bibles.
+  - Study tap: the words swapping in are ~15–20 ms of the ~36 ms first update.
+
+---
+
 ## Known issues / gotchas
 
 1. Free provisioning TTL ~7 days.  
@@ -219,7 +610,9 @@ Modules folder often used: `~/Downloads/for mac espada`
 
 - [ ] Commit + push pastel highlights if still dirty:  
   `cd ~/EspadaSwift && git add -A && git commit -m "Pastel verse highlight colors" && git push`  
-- [ ] Paid Apple Developer + TestFlight (stop weekly re-sign pain).  
+- [x] Paid Apple Developer (2026-11-21) + first TestFlight upload (2026-11-27). See session history.
+- [ ] TestFlight: confirm the install on a device; add the second family tester once the invite is accepted; decide on
+  external testers (needs a build without modules).  
 - [ ] Instruments pass: chapter swipe + word→Strong path.  
 - [ ] iPad split study layout (Bible | dict/lex/cmt).  
 - [ ] Local search / bookmarks / share verse.  
@@ -239,6 +632,11 @@ xcrun devicectl list devices
 
 # Full iOS ship
 cd ~/EspadaSwift && ./build-release.sh
+
+# TestFlight: check only / upload / upload with family modules (internal-only)
+cd ~/EspadaSwift && ./build-testflight.sh
+UPLOAD=1 ./build-testflight.sh
+WITH_FAMILY_MODULES=1 UPLOAD=1 ./build-testflight.sh
 
 # Open Xcode if LaunchServices broken
 /Applications/Xcode.app/Contents/MacOS/Xcode &

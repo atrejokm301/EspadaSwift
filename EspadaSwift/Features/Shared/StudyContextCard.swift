@@ -50,11 +50,11 @@ struct StudyContextCard: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                 .fill(themes.theme.accent.opacity(0.10))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                 .strokeBorder(themes.theme.accent.opacity(0.22), lineWidth: 1)
         )
     }

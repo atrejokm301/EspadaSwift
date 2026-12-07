@@ -117,6 +117,7 @@ struct StudyPeekSheet: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
 
             case .strong(let code):
                 Button {
@@ -127,6 +128,7 @@ struct StudyPeekSheet: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
             }
         }
         .padding(.horizontal, 16)

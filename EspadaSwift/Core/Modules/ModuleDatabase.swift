@@ -46,6 +46,19 @@ final class ModuleDatabase: @unchecked Sendable {
         self.dbQueue = try DatabaseQueue(path: path, configuration: config)
     }
 
+    /// An error that may be gone on the next try: another connection holding the file, an I/O
+    /// error, or a file that could not be opened just then (an import replacing it). Any other
+    /// (no such table, not a database…) will be the same next time.
+    static func errorMayPass(_ error: Error) -> Bool {
+        guard let error = error as? DatabaseError else { return false }
+        switch error.resultCode {
+        case .SQLITE_BUSY, .SQLITE_LOCKED, .SQLITE_IOERR, .SQLITE_CANTOPEN:
+            return true
+        default:
+            return false
+        }
+    }
+
     func readDetails() throws -> (title: String, abbreviation: String, version: Int, strongs: Bool) {
         try dbQueue.read { db in
             var title = ""

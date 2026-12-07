@@ -156,6 +156,25 @@ final class ChapterSwipeMorphController {
         return decision
     }
 
+    /// Starts the exit morph without a drag (the book spread turns a page on a tap).
+    /// Returns false when a turn is already under way or there is nothing to turn.
+    @discardableResult
+    func commit(_ decision: ChapterSwipeDecision) -> Bool {
+        guard decision != .none, !isCommitting else { return false }
+        isCommitting = true
+        axisDecided = false
+        isAxisLockedHorizontal = false
+        let exitSign: CGFloat = decision == .next ? -1 : 1
+        withAnimation(ChapterMorphMotion.settle) {
+            offset = exitSign * 56
+            scale = ChapterMorphMotion.exitScale
+            opacity = 0
+            progress = 1
+            pullDirection = decision
+        }
+        return true
+    }
+
     /// Call after chapter identity has changed to materialize the new page.
     func materializeIncoming() {
         // Incoming comes from the opposite edge (page-turn handoff).
@@ -179,15 +198,21 @@ final class ChapterSwipeMorphController {
 extension View {
     /// Horizontal chapter morph: swipe left → next, swipe right → previous.
     /// Uses a soft spring dissolve — **not** UIPageView fling paging.
+    /// The VoiceOver actions are named for chapters; the book spread, where a swipe turns
+    /// a page, names them for pages.
     func espadaChapterSwipeMorph(
         controller: ChapterSwipeMorphController,
         reduceMotion: Bool,
+        nextActionName: String = "Capítulo siguiente",
+        previousActionName: String = "Capítulo anterior",
         onCommit: @escaping (ChapterSwipeDecision) -> Void
     ) -> some View {
         modifier(
             ChapterSwipeMorphModifier(
                 controller: controller,
                 reduceMotion: reduceMotion,
+                nextActionName: nextActionName,
+                previousActionName: previousActionName,
                 onCommit: onCommit
             )
         )
@@ -197,6 +222,8 @@ extension View {
 private struct ChapterSwipeMorphModifier: ViewModifier {
     var controller: ChapterSwipeMorphController
     let reduceMotion: Bool
+    let nextActionName: String
+    let previousActionName: String
     let onCommit: (ChapterSwipeDecision) -> Void
 
     @Environment(ThemeManager.self) private var themes
@@ -217,10 +244,10 @@ private struct ChapterSwipeMorphModifier: ViewModifier {
                 }
             }
             .simultaneousGesture(drag)
-            .accessibilityAction(named: "Capítulo siguiente") {
+            .accessibilityAction(named: Text(nextActionName)) {
                 onCommit(.next)
             }
-            .accessibilityAction(named: "Capítulo anterior") {
+            .accessibilityAction(named: Text(previousActionName)) {
                 onCommit(.previous)
             }
     }

@@ -132,10 +132,7 @@ struct LexiconArticle: Hashable, Sendable {
     }
 
     private static func scanSpans(_ source: String) -> [Span] {
-        guard let re = try? NSRegularExpression(
-            pattern: #"(?is)<span\b([^>]*)>(.*?)</span>"#,
-            options: []
-        ) else { return [] }
+        guard let re = CompiledPatterns.regex(#"(?is)<span\b([^>]*)>(.*?)</span>"#) else { return [] }
 
         var out: [Span] = []
         let ns = NSRange(source.startIndex..., in: source)
@@ -163,10 +160,7 @@ struct LexiconArticle: Hashable, Sendable {
 
     /// `style="color:#800080;"` or `color="red"` → `800080` / `red`.
     private static func styleColor(_ attrs: String) -> String {
-        guard let re = try? NSRegularExpression(
-            pattern: #"(?i)(?:^|[;\s"'])color\s*[:=]\s*["']?#?([0-9a-fA-F]{3,8}|[a-z]+)"#,
-            options: []
-        ) else { return "" }
+        guard let re = CompiledPatterns.regex(#"(?i)(?:^|[;\s"'])color\s*[:=]\s*["']?#?([0-9a-fA-F]{3,8}|[a-z]+)"#) else { return "" }
         let ns = NSRange(attrs.startIndex..., in: attrs)
         guard let m = re.firstMatch(in: attrs, options: [], range: ns),
               m.numberOfRanges > 1,
@@ -323,10 +317,7 @@ struct LexiconArticle: Hashable, Sendable {
             if out.count >= 24 { return out }
         }
 
-        if let re = try? NSRegularExpression(
-            pattern: #"(?i)<num>\s*([HG]\s*\d+)\s*</num>"#,
-            options: []
-        ) {
+        if let re = CompiledPatterns.regex(#"(?i)<num>\s*([HG]\s*\d+)\s*</num>"#) {
             let ns = NSRange(source.startIndex..., in: source)
             re.enumerateMatches(in: source, options: [], range: ns) { match, _, stop in
                 guard let match, match.numberOfRanges > 1,
@@ -341,9 +332,8 @@ struct LexiconArticle: Hashable, Sendable {
     /// Split a compiled module (Multiléxico) into its publisher sections.
     /// Header shape: a centered paragraph whose only content is a bold span.
     private static func findSections(_ source: String) -> [Section] {
-        guard let re = try? NSRegularExpression(
-            pattern: #"(?is)<p[^>]*text-align\s*:\s*center[^>]*>\s*<span([^>]*font-weight\s*:\s*bold[^>]*)>(.*?)</span>\s*</p>"#,
-            options: []
+        guard let re = CompiledPatterns.regex(
+            #"(?is)<p[^>]*text-align\s*:\s*center[^>]*>\s*<span([^>]*font-weight\s*:\s*bold[^>]*)>(.*?)</span>\s*</p>"#
         ) else { return [] }
 
         let ns = NSRange(source.startIndex..., in: source)

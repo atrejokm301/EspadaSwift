@@ -34,6 +34,11 @@ struct RedLetterText: View {
     }
 
     private var runs: [BibleTextRun] {
+        Self.runs(raw: raw, plainFallback: plainFallback, rtfCell: rtfCell)
+    }
+
+    /// The text as the reader draws it, in red-letter runs (also what «Copiar versículo» copies).
+    static func runs(raw: String, plainFallback: String, rtfCell: Bool) -> [BibleTextRun] {
         // Hot path: most Spanish Bibles have no red-letter markup. Never re-run the
         // full HTML pipeline in the view body for every verse (was freezing scrolls /
         // version switches on interlinear chapters).

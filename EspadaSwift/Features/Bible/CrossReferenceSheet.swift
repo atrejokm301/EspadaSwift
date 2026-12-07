@@ -8,9 +8,10 @@ struct CrossReferenceSheet: View {
     @Environment(ThemeManager.self) private var themes
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.espadaWideWindow) private var wideWindow
 
     private var useWide: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
     }
 
     private var modules: [ModuleInfo] {
@@ -115,6 +116,7 @@ struct CrossReferenceSheet: View {
 /// Small rounded CR button for the Bible control bar.
 struct CrossReferenceMenuButton: View {
     @Environment(ThemeManager.self) private var themes
+    @Environment(\.espadaToolHitArea) private var hitArea
 
     @Binding var isPresented: Bool
     var onOpen: (() -> Void)? = nil
@@ -128,7 +130,7 @@ struct CrossReferenceMenuButton: View {
                 .font(.body.weight(.semibold))
                 .foregroundStyle(themes.theme.primaryText)
                 .frame(width: 38, height: 38)
-                .contentShape(Circle())
+                .contentShape(hitArea)
                 // Frosted glass pill (matches floating control bar).
                 .espadaGlassChip(shape: Circle(), liquid: true)
         }

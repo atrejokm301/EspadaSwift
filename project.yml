@@ -127,6 +127,8 @@ targets:
         CADisableMinimumFrameDurationOnPhone: true
         UIFileSharingEnabled: true
         CFBundleDisplayName: Espada
+        # Uses no encryption beyond what iOS provides: skips the export-compliance question on upload.
+        ITSAppUsesNonExemptEncryption: false
     dependencies:
       - package: GRDB
         product: GRDB

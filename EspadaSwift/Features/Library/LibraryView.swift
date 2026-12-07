@@ -4,6 +4,7 @@ struct LibraryView: View {
     @Environment(StudySession.self) private var session
     @Environment(ModuleStore.self) private var store
     @Environment(ThemeManager.self) private var themes
+    @Environment(\.espadaWideWindow) private var wideWindow
 
     @State private var isImporterPresented = false
     @State private var statusMessage: String?
@@ -43,11 +44,11 @@ struct LibraryView: View {
                                 }
                             }
                             .background(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                                     .fill(themes.theme.card)
                             )
                             .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                                     .strokeBorder(themes.theme.hairline, lineWidth: 1)
                             )
                         }
@@ -65,11 +66,11 @@ struct LibraryView: View {
                             }
                         }
                         .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                                 .fill(themes.theme.card)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                                 .strokeBorder(themes.theme.hairline, lineWidth: 1)
                         )
                     }
@@ -83,9 +84,9 @@ struct LibraryView: View {
                 if (store.isScanning || isBusy) && store.importProgress == nil {
                     ProgressView("Procesando…")
                         .padding()
-                        .background(themes.theme.card, in: RoundedRectangle(cornerRadius: 12))
+                        .background(themes.theme.card, in: RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 12)
+                            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                                 .strokeBorder(themes.theme.hairline, lineWidth: 1)
                         )
                 }
@@ -98,12 +99,6 @@ struct LibraryView: View {
                     isImporterPresented = false
                 }
                 .ignoresSafeArea()
-            }
-            // iPad: popover-sized chrome; iPhone: sheet via compact adaptation
-            .popover(isPresented: $showThemePicker, arrowEdge: .top) {
-                ThemePickerView()
-                    .espadaThemePopoverFrame()
-                    .presentationCompactAdaptation(.sheet)
             }
             .refreshable {
                 await store.rescan()
@@ -132,11 +127,11 @@ struct LibraryView: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                     .fill(themes.theme.card)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                     .strokeBorder(themes.theme.hairline, lineWidth: 1)
             )
     }
@@ -178,13 +173,18 @@ struct LibraryView: View {
         }
         .padding(14)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                 .fill(themes.theme.card)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                 .strokeBorder(themes.theme.hairline, lineWidth: 1)
         )
+    }
+
+    /// iPad or the iPhone Duo's inner display: the theme picker opens as a popover.
+    private var usesWidePresentation: Bool {
+        EspadaAdaptive.prefersWidePresentation(wideWindow: wideWindow)
     }
 
     private var appearanceCard: some View {
@@ -194,25 +194,34 @@ struct LibraryView: View {
             HStack {
                 Label("Tema y tamaño", systemImage: "paintpalette.fill")
                     .foregroundStyle(themes.theme.primaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer()
                 Text("\(themes.theme.label) · \(Int(themes.bodyFontSize))")
                     .font(.footnote)
                     .foregroundStyle(themes.theme.secondaryText)
-                Image(systemName: EspadaAdaptive.isPadDevice ? "chevron.up.chevron.down" : "chevron.right")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Image(systemName: usesWidePresentation ? "chevron.up.chevron.down" : "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(themes.theme.secondaryText)
             }
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(themes.theme.card)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(themes.theme.hairline, lineWidth: 1)
-            )
+            .padding(.vertical, 14)
+            .padding(.horizontal, 18)
+            .background(Capsule(style: .continuous).fill(themes.theme.card))
+            .overlay(Capsule(style: .continuous).strokeBorder(themes.theme.hairline, lineWidth: 1))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // From the row's arrows, opening to their left (`.trailing`: the arrow on the
+        // popover's trailing edge), where it gets the screen's full height. It used to hang
+        // from the whole screen; below the row, a sideways iPad or Duo has only about 250 pt.
+        // iPhone: a sheet via compact adaptation.
+        .popover(isPresented: $showThemePicker, attachmentAnchor: .point(.trailing), arrowEdge: .trailing) {
+            ThemePickerView()
+                .espadaThemePopoverFrame(wide: usesWidePresentation)
+                .presentationCompactAdaptation(.sheet)
+        }
     }
 
     private func sectionHeader(_ title: String) -> some View {
@@ -229,11 +238,11 @@ struct LibraryView: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                     .fill(themes.theme.card)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
                     .strokeBorder(themes.theme.hairline, lineWidth: 1)
             )
     }

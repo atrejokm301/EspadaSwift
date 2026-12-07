@@ -89,6 +89,7 @@ struct DictionaryView: View {
                                 submitSearch()
                             }
                             .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.capsule)
                             .controlSize(.small)
                             if lookingUp {
                                 LookupCancelButton {

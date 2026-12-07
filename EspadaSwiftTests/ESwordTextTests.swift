@@ -226,4 +226,75 @@ final class ESwordTextTests: XCTestCase {
         let cut = ESwordText.cleanToMarkers(#" Estos fueron los jefes de Edom.  \par \par \p"#)
         XCTAssertEqual(cut, "Estos fueron los jefes de Edom.")
     }
+
+    // MARK: - Compiled patterns
+
+    func test_compiledPatterns_compileOncePerPatternAndOptions() throws {
+        let a = try XCTUnwrap(CompiledPatterns.regex(#"<b>(.*?)</b>"#))
+        let b = try XCTUnwrap(CompiledPatterns.regex(#"<b>(.*?)</b>"#))
+        XCTAssertTrue(a === b, "the same pattern is compiled once")
+        let insensitive = try XCTUnwrap(CompiledPatterns.regex(#"<b>(.*?)</b>"#, options: [.caseInsensitive]))
+        XCTAssertFalse(a === insensitive, "other options are another pattern")
+        XCTAssertEqual(insensitive.options, [.caseInsensitive])
+        XCTAssertNil(CompiledPatterns.regex("(unclosed"))
+    }
+
+    func test_compiledPatterns_shareSafelyAcrossThreads() {
+        let patterns = (0..<40).map { #"x\#($0)(\d+)"# }
+        var found = [Int](repeating: 0, count: 400)
+        found.withUnsafeMutableBufferPointer { slots in
+            DispatchQueue.concurrentPerform(iterations: 400) { i in
+                let text = "x\(i % 40)\(i)"
+                let re = CompiledPatterns.regex(patterns[i % 40])
+                slots[i] = re?.numberOfMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length)) ?? -1
+            }
+        }
+        XCTAssertEqual(found, [Int](repeating: 1, count: 400))
+    }
+
+    // MARK: - Language tags
+
+    /// The pass as it was: the whole text searched. Its result must not change.
+    private func unwrapLanguageTagsAsBefore(_ s: String) -> String {
+        let re = try! NSRegularExpression(pattern: #"(?is)<(?:grk|heb|lat|ara|syr|gra)(?:\s[^>]*)?>(.*?)</(?:grk|heb|lat|ara|syr|gra)>"#)
+        return re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " $1 ")
+    }
+
+    func test_unwrapLanguageTags_sameResultAsSearchingTheWholeText() {
+        let cases = [
+            "<grk>logos</grk> palabra",
+            "<heb>a</heb> <heb>b <grk>c</grk> <heb>d",
+            "<heb>abierta sin cierre y texto después",
+            "sin etiquetas",
+            "<HEB lang=\"he\">x</Heb> y <lat>z</LAT> <ara>w",
+            "<grk>uno</grk>\n<grk>dos\n</grk> tres <syr>",
+            "</grk> cierre suelto <gra>q</gra>",
+            "<heb>ñandú</heb> «comillas» <grk>λόγος</grk> <heb>",
+            // A combining mark right after the last closing tag, and text outside the BMP.
+            "<heb>אב</heb>\u{05B0} resto <heb>abierta",
+            "😀<grk>x</grk>😀 <heb>y 👍🏽",
+            "e\u{0301}<grk>z</grk>\u{0301}",
+            "",
+        ]
+        for text in cases {
+            XCTAssertEqual(ESwordText.unwrapLanguageTags(text), unwrapLanguageTagsAsBefore(text), "«\(text)»")
+        }
+    }
+
+    /// Multiléxico opens <heb>/<grk> hundreds of times in one entry and never closes them.
+    func test_unwrapLanguageTags_unclosedTagsStayLinear() {
+        var parts: [String] = ["<grk>cerrada</grk> "]
+        for i in 0..<800 {
+            parts.append("<\(i % 2 == 0 ? "heb" : "grk")>texto de prueba \(i) " + String(repeating: "relleno ", count: 30))
+        }
+        let text = parts.joined()
+        XCTAssertGreaterThan(text.count, 200_000)
+        let start = Date()
+        let out = ESwordText.unwrapLanguageTags(text)
+        // Searched from each unclosed tag to the end, this took 0.75 s on a Mac; now a few ms.
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.15)
+        XCTAssertTrue(out.hasPrefix(" cerrada  "))
+        XCTAssertEqual(out.dropFirst(" cerrada  ".count), text.dropFirst("<grk>cerrada</grk> ".count))
+    }
 }
+

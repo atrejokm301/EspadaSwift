@@ -6,13 +6,17 @@ import SwiftUI
 /// **after** dismiss so parent reload doesn’t fight the close animation.
 struct ModulePickerMenu: View {
     @Environment(ThemeManager.self) private var themes
+    @Environment(\.espadaToolHitArea) private var toolHitArea
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.espadaWideWindow) private var wideWindow
 
     let title: String
     let kind: ModuleKind
     let modules: [ModuleInfo]
     let selectedPath: String?
     var availability: [String: Bool] = [:]
+    /// A circle with the short name only, for the book spread's tool rail.
+    var compact = false
     let onSelect: (String?) -> Void
 
     @State private var showPicker = false
@@ -21,7 +25,7 @@ struct ModulePickerMenu: View {
     @State private var didPick = false
 
     private var useWide: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
     }
 
     private var selectedHasContent: Bool {
@@ -29,12 +33,13 @@ struct ModulePickerMenu: View {
         return availability[path] == true
     }
 
+    private var selectedModule: ModuleInfo? {
+        guard let path = selectedPath else { return nil }
+        return modules.first(where: { $0.path == path })
+    }
+
     private var selectedLabel: String {
-        if let path = selectedPath,
-           let mod = modules.first(where: { $0.path == path }) {
-            return mod.displayName
-        }
-        return "Elegir \(kind.singularTitle.lowercased())"
+        selectedModule?.displayName ?? "Elegir \(kind.singularTitle.lowercased())"
     }
 
     var body: some View {
@@ -43,33 +48,11 @@ struct ModulePickerMenu: View {
             pendingPath = nil
             showPicker = true
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "books.vertical")
-                Text(selectedLabel)
-                    .lineLimit(1)
-                if selectedHasContent {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 7, height: 7)
-                        .accessibilityLabel("Tiene información para este pasaje o palabra")
-                }
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2)
+            if compact {
+                circleLabel
+            } else {
+                pillLabel
             }
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(themes.theme.primaryText)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            // Solid pill — glass + popover adaptation made open/close yanky.
-            .background(themes.theme.card, in: Capsule())
-            .overlay(
-                Capsule().strokeBorder(
-                    selectedHasContent
-                        ? Color.green.opacity(0.50)
-                        : themes.theme.hairline,
-                    lineWidth: selectedHasContent ? 1 : 0.5
-                )
-            )
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title): \(selectedLabel)\(selectedHasContent ? ", con datos" : "")")
@@ -106,8 +89,68 @@ struct ModulePickerMenu: View {
                     showPicker = false
                 }
             )
-            .espadaPassagePopoverFrame(wide: useWide)
+            // A sheet takes the size the system gives it; a forced minimum only fits on
+            // iPad. On the iPhone Duo's inner display held open, the sheet is about 460 pt
+            // wide, and 520 pt of content was cut off at both sides.
+            .espadaPassagePopoverFrame(wide: useWide && EspadaAdaptive.isPadDevice)
         }
+    }
+
+    private var pillLabel: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "books.vertical")
+            Text(selectedLabel)
+                .lineLimit(1)
+            if selectedHasContent {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 7, height: 7)
+                    .accessibilityLabel("Tiene información para este pasaje o palabra")
+            }
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.caption2)
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(themes.theme.primaryText)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        // Solid pill — glass + popover adaptation made open/close yanky.
+        .background(themes.theme.card, in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(
+                selectedHasContent
+                    ? Color.green.opacity(0.50)
+                    : themes.theme.hairline,
+                lineWidth: selectedHasContent ? 1 : 0.5
+            )
+        )
+    }
+
+    /// The tool rail's circle: the version's short name («RV60a»), or the books icon while
+    /// none is chosen. Solid like the pill, for the same reason.
+    private var circleLabel: some View {
+        Group {
+            if let module = selectedModule {
+                Text(module.displayName)
+                    .font(.caption.weight(.bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .padding(.horizontal, 5)
+            } else {
+                Image(systemName: "books.vertical")
+                    .font(.body.weight(.semibold))
+            }
+        }
+        .foregroundStyle(themes.theme.primaryText)
+        .frame(width: BookToolRail.textCircle, height: BookToolRail.textCircle)
+        .background(themes.theme.card, in: Circle())
+        .overlay(
+            Circle().strokeBorder(
+                selectedHasContent ? Color.green.opacity(0.50) : themes.theme.hairline,
+                lineWidth: selectedHasContent ? 1 : 0.5
+            )
+        )
+        .contentShape(toolHitArea)
     }
 }
 
@@ -116,6 +159,7 @@ struct ModulePickerMenu: View {
 private struct ModuleVersionPickerSheet: View {
     @Environment(ThemeManager.self) private var themes
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.espadaWideWindow) private var wideWindow
 
     let title: String
     let kind: ModuleKind
@@ -130,7 +174,7 @@ private struct ModuleVersionPickerSheet: View {
     @State private var allowScrollJump = false
 
     private var useWide: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
+        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
     }
 
     private var orderedModules: (hits: [ModuleInfo], rest: [ModuleInfo], flat: [ModuleInfo]) {
@@ -287,7 +331,7 @@ private struct ModuleVersionPickerSheet: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            Capsule(style: .continuous)
                 .fill(themes.theme.card)
         )
     }
@@ -334,9 +378,10 @@ private struct ModuleVersionPickerSheet: View {
 
     private func rowBackground(for mod: ModuleInfo) -> some View {
         let isSelected = mod.id == selectedId || mod.path == selectedPath
-        return RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return Capsule(style: .continuous)
             .fill(isSelected ? themes.theme.card : themes.theme.background)
             .padding(.vertical, 2)
+            .padding(.horizontal, 8)
     }
 }
 
