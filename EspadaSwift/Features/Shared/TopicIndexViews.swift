@@ -137,13 +137,22 @@ struct TopicBrowsedList<EntryView: View>: View {
     var body: some View {
         List {
             Button(action: onBack) {
-                Label(backTitle, systemImage: "chevron.backward")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(themes.theme.accent)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
+                // The chevron at the card's edge, next to its words (a list sets a Label's icon
+                // in a wide column of its own, apart from them).
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.backward")
+                        .accessibilityHidden(true)
+                    Text(backTitle)
+                }
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(themes.theme.accent)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            // In line with the card under it (it sat on the pane's edge), as far below the
+            // header as the results' first card.
+            .listRowInsets(EdgeInsets(top: 8, leading: EspadaShape.studyCardRowInsets.leading, bottom: 0, trailing: EspadaShape.studyCardRowInsets.trailing))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             if let entry = browsed.entry {

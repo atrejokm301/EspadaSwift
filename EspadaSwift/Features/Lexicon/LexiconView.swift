@@ -47,7 +47,7 @@ struct LexiconView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     if let banner = session.contextBannerText {
-                        ContextBanner(text: banner) {
+                        ContextBanner(text: banner, strip: false) {
                             session.clearSelection()
                         }
                     }
@@ -71,29 +71,31 @@ struct LexiconView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .espadaGlassChromeBar()
 
-                    HStack {
-                        Image(systemName: "globe.europe.africa")
-                            .foregroundStyle(themes.theme.secondaryText)
-                        // Direct bind to session — study taps only write Strong codes here
-                        // Typing brings the index up. SwiftUI also calls this setter with
-                        // the bar's own text when the session writes a code into it, so only
-                        // a real change counts.
-                        TextField("H3068 / G25…", text: Binding(
-                            get: { session.lexiconQueryField },
-                            set: { new in
-                                let typed = new != session.lexiconQueryField
-                                session.lexiconQueryField = new
-                                if typed { beginLookup() }
-                            }
-                        ))
-                            .foregroundStyle(themes.theme.primaryText)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .focused($fieldFocused)
-                            .submitLabel(.search)
-                            .onSubmit { submitSearch() }
+                    HStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "globe.europe.africa")
+                                .foregroundStyle(themes.theme.secondaryText)
+                            // Direct bind to session — study taps only write Strong codes here
+                            // Typing brings the index up. SwiftUI also calls this setter with
+                            // the bar's own text when the session writes a code into it, so only
+                            // a real change counts.
+                            TextField("H3068 / G25…", text: Binding(
+                                get: { session.lexiconQueryField },
+                                set: { new in
+                                    let typed = new != session.lexiconQueryField
+                                    session.lexiconQueryField = new
+                                    if typed { beginLookup() }
+                                }
+                            ))
+                                .foregroundStyle(themes.theme.primaryText)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .focused($fieldFocused)
+                                .submitLabel(.search)
+                                .onSubmit { submitSearch() }
+                        }
+                        .espadaSearchFieldCapsule()
                         Button("Buscar") {
                             submitSearch()
                         }
@@ -108,12 +110,10 @@ struct LexiconView: View {
                             }
                         }
                     }
-                    .padding(12)
-                    .espadaGlassChromeBar()
-                    .overlay(alignment: .bottom) {
-                        Rectangle().fill(themes.theme.hairline.opacity(0.85)).frame(height: 0.5)
-                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
                 }
+                .espadaStudyHeader()
             }
             .espadaThemedScreen()
             .navigationTitle("Léxicos")
@@ -374,19 +374,10 @@ struct LexiconView: View {
                 }
             }
         }
-        .padding(ReadingMetrics.cardPadding(fontSize: themes.bodyFontSize))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
-                .fill(themes.theme.card)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
-                .strokeBorder(themes.theme.hairline, lineWidth: 1)
-        )
+        .espadaStudyCard()
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 12, trailing: 10))
+        .listRowInsets(EspadaShape.studyCardRowInsets)
     }
 
     @ViewBuilder
@@ -450,17 +441,8 @@ struct LexiconView: View {
                         }
                     }
                 }
-                .padding(ReadingMetrics.cardPadding(fontSize: themes.bodyFontSize))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
-                        .fill(themes.theme.card)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
-                        .strokeBorder(themes.theme.hairline, lineWidth: 1)
-                )
-                .padding(.horizontal, 10)
+                .espadaStudyCard()
+                .padding(.horizontal, 12)
                 .padding(.vertical, 12)
                 .animation(.easeInOut(duration: 0.18), value: themes.bodyFontSize)
             }

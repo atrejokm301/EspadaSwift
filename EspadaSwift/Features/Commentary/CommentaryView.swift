@@ -13,7 +13,7 @@ struct CommentaryView: View {
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
                         if let banner = session.contextBannerText {
-                            ContextBanner(text: banner) {
+                            ContextBanner(text: banner, strip: false) {
                                 session.clearSelection()
                             }
                         }
@@ -31,7 +31,6 @@ struct CommentaryView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .espadaGlassChromeBar()
 
                         HStack(spacing: 8) {
                             scopeChip("Versículo", isOn: $session.commentaryVerseScope)
@@ -43,12 +42,9 @@ struct CommentaryView: View {
                                 .foregroundStyle(themes.theme.secondaryText)
                         }
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .espadaGlassChromeBar()
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(themes.theme.hairline.opacity(0.85)).frame(height: 0.5)
-                        }
+                        .padding(.bottom, 10)
                     }
+                    .espadaStudyHeader()
                 }
                 .onChange(of: session.commentaryVerseScope) { _, _ in
                     Task { await session.reloadCommentary() }
@@ -140,8 +136,11 @@ struct CommentaryView: View {
                         // commentary's note is drawn one author at a time, under their title.
                         StudySectionsText(plain: entry.plain, sections: entry.sections)
                     }
-                    .padding(.vertical, 4)
-                    .listRowBackground(themes.theme.card)
+                    // A card with room inside, as in Léxicos and Diccionarios.
+                    .espadaStudyCard()
+                    .listRowInsets(EspadaShape.studyCardRowInsets)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
             }
             .listStyle(.plain)

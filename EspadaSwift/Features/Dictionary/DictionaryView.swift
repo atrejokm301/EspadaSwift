@@ -26,7 +26,7 @@ struct DictionaryView: View {
                 .safeAreaInset(edge: .top, spacing: 0) {
                     VStack(spacing: 0) {
                         if let banner = session.contextBannerText {
-                            ContextBanner(text: banner) {
+                            ContextBanner(text: banner, strip: false) {
                                 session.clearSelection()
                                 query = ""
                             }
@@ -51,40 +51,42 @@ struct DictionaryView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .espadaGlassChromeBar()
 
-                        HStack {
-                            Image(systemName: "magnifyingglass")
-                                .foregroundStyle(themes.theme.secondaryText)
-                            // Typing brings the index up. SwiftUI also calls this setter
-                            // with the bar's own text when the session writes a word into it
-                            // (measured: a module switch mid-lookup re-sent «Fe»), so only a
-                            // real change counts.
-                            TextField("Palabra / tema…", text: Binding(
-                                get: { query },
-                                set: { new in
-                                    let typed = new != query
-                                    query = new
-                                    if typed { beginLookup() }
-                                }
-                            ))
-                                .foregroundStyle(themes.theme.primaryText)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .focused($fieldFocused)
-                                .submitLabel(.search)
-                                .onSubmit { submitSearch() }
-                            if !query.isEmpty {
-                                Button {
-                                    query = ""
-                                    // While looking a word up, ⓧ only clears what was typed:
-                                    // the article underneath stays for Cancelar.
-                                    if !lookingUp { session.clearSelection() }
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(themes.theme.secondaryText)
+                        HStack(spacing: 8) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "magnifyingglass")
+                                    .foregroundStyle(themes.theme.secondaryText)
+                                // Typing brings the index up. SwiftUI also calls this setter
+                                // with the bar's own text when the session writes a word into it
+                                // (measured: a module switch mid-lookup re-sent «Fe»), so only a
+                                // real change counts.
+                                TextField("Palabra / tema…", text: Binding(
+                                    get: { query },
+                                    set: { new in
+                                        let typed = new != query
+                                        query = new
+                                        if typed { beginLookup() }
+                                    }
+                                ))
+                                    .foregroundStyle(themes.theme.primaryText)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .focused($fieldFocused)
+                                    .submitLabel(.search)
+                                    .onSubmit { submitSearch() }
+                                if !query.isEmpty {
+                                    Button {
+                                        query = ""
+                                        // While looking a word up, ⓧ only clears what was typed:
+                                        // the article underneath stays for Cancelar.
+                                        if !lookingUp { session.clearSelection() }
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(themes.theme.secondaryText)
+                                    }
                                 }
                             }
+                            .espadaSearchFieldCapsule()
                             Button("Buscar") {
                                 submitSearch()
                             }
@@ -98,12 +100,10 @@ struct DictionaryView: View {
                                 }
                             }
                         }
-                        .padding(12)
-                        .espadaGlassChromeBar()
-                        .overlay(alignment: .bottom) {
-                            Rectangle().fill(themes.theme.hairline.opacity(0.85)).frame(height: 0.5)
-                        }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 10)
                     }
+                    .espadaStudyHeader()
                 }
                 .espadaThemedScreen()
                 .navigationTitle("Diccionarios")
@@ -314,8 +314,11 @@ struct DictionaryView: View {
             // article is drawn one work at a time, under its title.
             StudySectionsText(plain: entry.plain, sections: entry.sectionsCoverEntry ? entry.sections : [])
         }
-        .padding(.vertical, 4)
-        .listRowBackground(themes.theme.card)
+        // A card with room inside, as in Léxicos: the article ran edge to edge on the Duo.
+        .espadaStudyCard()
+        .listRowInsets(EspadaShape.studyCardRowInsets)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
     }
 
     // MARK: - Topic index

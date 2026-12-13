@@ -262,6 +262,26 @@ extension View {
         espadaGlassChromeBar()
     }
 
+    /// The study tabs' header (Diccionarios, Léxicos, Comentarios): one solid band, edge to
+    /// edge, from the window's top to a hairline under the controls. The text scrolling under
+    /// it never shows through it, nor above it with the title bar gone. (It was two stacked
+    /// Liquid Glass strips: on the Duo the article showed through both, doubled at their
+    /// edges, and above them; Kevin, 2026-12-13.)
+    func espadaStudyHeader() -> some View {
+        modifier(EspadaStudyHeaderModifier())
+    }
+
+    /// A search field in the study header: a capsule, like the module pill beside it.
+    func espadaSearchFieldCapsule() -> some View {
+        modifier(EspadaSearchFieldCapsuleModifier())
+    }
+
+    /// One study entry (a dictionary article, a commentary note, a lexicon entry): a rounded
+    /// card with the reading padding inside, as the Léxico's.
+    func espadaStudyCard() -> some View {
+        modifier(EspadaStudyCardModifier())
+    }
+
     /// Control chips on a glass chrome bar.
     /// Default is a solid elevated pill (reliable taps + popovers). Pass `liquid: true`
     /// only for decorative non-button surfaces.
@@ -307,6 +327,63 @@ private struct EspadaGlassChromeBarModifier: ViewModifier {
                 }
                 .ignoresSafeArea(edges: isWide ? .horizontal : [])
             }
+    }
+}
+
+private struct EspadaStudyHeaderModifier: ViewModifier {
+    @Environment(ThemeManager.self) private var themes
+
+    func body(content: Content) -> some View {
+        let theme = themes.theme
+        content
+            .frame(maxWidth: .infinity)
+            .background {
+                // The context banner's shade, so the banner, the title bar and the tools read
+                // as one band; up under the title bar and the status bar, and out to both edges
+                // in every width (it stopped at the tab rail in Split View).
+                ZStack {
+                    theme.background
+                    theme.card.opacity(theme.chromeStripOpacity)
+                }
+                .ignoresSafeArea(edges: [.top, .horizontal])
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(theme.hairline.opacity(0.85))
+                    .frame(height: 0.5)
+                    .ignoresSafeArea(edges: .horizontal)
+            }
+    }
+}
+
+private struct EspadaSearchFieldCapsuleModifier: ViewModifier {
+    @Environment(ThemeManager.self) private var themes
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            // Set into the header (the canvas's shade); the module pill beside it stands out.
+            .background(themes.theme.background, in: Capsule())
+            .overlay(Capsule().strokeBorder(themes.theme.hairline, lineWidth: 1))
+    }
+}
+
+private struct EspadaStudyCardModifier: ViewModifier {
+    @Environment(ThemeManager.self) private var themes
+
+    func body(content: Content) -> some View {
+        content
+            .padding(ReadingMetrics.cardPadding(fontSize: themes.bodyFontSize))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
+                    .fill(themes.theme.card)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
+                    .strokeBorder(themes.theme.hairline, lineWidth: 1)
+            )
     }
 }
 
@@ -364,6 +441,14 @@ private struct EspadaGlassButtonStyleModifier: ViewModifier {
 /// The app's shapes. Every control (buttons, tiles, chips, rows, search fields) is a capsule
 /// and every icon-only button a circle. Only a panel holding several lines (a card, a list,
 /// a text box) keeps corners, all this round.
+extension AppTheme {
+    /// How much of the card colour the context banner's strip and the study header lay over
+    /// the canvas.
+    var chromeStripOpacity: Double { usesDarkChrome ? 0.55 : 0.92 }
+}
+
 enum EspadaShape {
     static let panelCorner: CGFloat = 24
+    /// A study card's room in its list: the header's 12 pt at the sides, 16 pt between cards.
+    static let studyCardRowInsets = EdgeInsets(top: 4, leading: 12, bottom: 12, trailing: 12)
 }

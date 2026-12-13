@@ -428,6 +428,8 @@ enum ModulePickerOrdering {
 struct ContextBanner: View {
     @Environment(ThemeManager.self) private var themes
     let text: String
+    /// Off in a study header, which is already this shade (`espadaStudyHeader`).
+    var strip = true
     let onClear: () -> Void
 
     var body: some View {
@@ -451,7 +453,7 @@ struct ContextBanner: View {
         // Soft strip only — no second glass bar + hairline under the nav
         // (those stacked lines made nav + tools look like one thick header).
         .frame(maxWidth: .infinity)
-        .background(themes.theme.card.opacity(themes.theme.usesDarkChrome ? 0.55 : 0.92))
+        .background(strip ? themes.theme.card.opacity(themes.theme.chromeStripOpacity) : .clear)
     }
 }
 

@@ -591,6 +591,59 @@ the phone.
   - Cache `rankedInterlinearModules`: about 17 ms of main thread per word tap with 300 Bibles.
   - Study tap: the words swapping in are ~15–20 ms of the ~36 ms first update.
 
+## Study tabs on the Duo — 2026-12-13
+
+> **On Kevin's Duo** since 2026-12-13 14:21, as a dev Release build (bundle version 3:
+> `NO_DEVICE_INSTALL=1 ./build-release.sh`, then `devicectl device install`). It replaced TestFlight
+> 202612070331. It is not on TestFlight.
+
+Kevin's screenshots showed Diccionarios, Comentarios and Léxicos on the inner display, full screen sideways and in
+Split View:
+- **The header** was two stacked see-through strips, so the article showed through it and above it.
+  - The band over the index column looked lighter: the index list's scroll-edge effect under the glass, not a focus
+    highlight.
+  - `ContextBanner`'s strip ignored the safe areas, so its second shade bled up and out.
+- **Articles and notes** sat flush against the pane's edge.
+- **«Volver»** sat on the pane's edge, its chevron ~22 pt from its words. A List gives a Label's icon a column of
+  its own.
+
+What changed:
+- **`espadaStudyHeader()`** (EspadaGlass.swift): one solid shade, `theme.background` + `theme.card` at
+  `chromeStripOpacity`, up to the top and out to both edges, with a hairline under it.
+  - The three tabs use it, with `ContextBanner(strip: false)` inside.
+  - The glass bar stays for ConcordanceSheet and CrossReferenceSheet.
+  - The look changes on every iPhone and iPad too.
+- **`espadaSearchFieldCapsule()`** for the search field.
+- **`espadaStudyCard()`** + `EspadaShape.studyCardRowInsets` put entries and notes in padded cards. Léxicos
+  already had one.
+- **`TopicBrowsedList`'s «Volver»** is an HStack, inset like the card under it.
+
+Tests: `StudyTabsLayoutTests` has 8 tests with placeholder text. They host the tabs in three rooms: full screen
+951×669, Split View (385 pt between the insets, rail at the left) and folded (466 pt).
+- **They check by pixels** that:
+  - nothing shows in or above the header;
+  - the header is one colour edge to edge;
+  - the band over the index matches the rest;
+  - cards have room inside;
+  - «Volver» lines up with its card;
+  - the header still hides the article when the title bar is hidden.
+- **Results:** all 8 fail on the old code (47 failures). Full suite: 640 tests, 0 failures, 35 skipped.
+- **Simulator quirk:** the Duo sim's main screen is the outer display, and every hosted window about its size gets
+  that display's insets (right 84, bottom 34).
+  - SwiftUI's inner navigation screen keeps right 84 whatever is tried.
+  - So the rooms are 84 pt wider (`hostStrip`), and each test asserts the insets it ends up with.
+- **A hosted view needs `.preferredColorScheme` and `.tint`**, as `EspadaApp` sets them. Without them the sim
+  draws dark-scheme system colours and a blue tint.
+
+Open:
+- **The cut-off book page** in Kevin's third screenshot wasn't reproduced (keyboard, split → full, rotation, tab
+  trips). Nothing changed for it.
+- **The missing title bar** in the second screenshot: cause unknown, likely `espadaChromeVisibility`. The header is
+  tested without it.
+- **The lighter band over the index** reproduced only in True Dark in the sim. Check it on the Duo, along with the
+  «Índice · N temas» strip.
+- **Index widths differ:** Léxicos' index column is 320 pt, Diccionarios' 300.
+
 ---
 
 ## Known issues / gotchas
