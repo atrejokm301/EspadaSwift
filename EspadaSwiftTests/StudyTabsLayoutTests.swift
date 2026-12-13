@@ -5,8 +5,9 @@ import XCTest
 
 /// The study tabs (Diccionarios, Comentarios, Léxicos) hosted for real as on the iPhone Duo's
 /// inner display held sideways: full screen (951 × 669 pt, the tab rail at the right) and in
-/// Split View (469 pt wide, the rail at the left); and folded, on its outer display, like any
-/// iPhone. Placeholder text only, never module text: the repository is public.
+/// Split View (469 pt wide, the rail at the left); folded, on its outer display, like any
+/// iPhone; and upright (669 × 951), a wide window that keeps its title bar, as the iPad does.
+/// Placeholder text only, never module text: the repository is public.
 ///
 /// Kevin, 2026-12-13, on the Duo: the header was two stacked see-through glass strips, so the
 /// article showed through them (doubled at their edges) and above them when the title bar was
@@ -25,6 +26,8 @@ final class StudyTabsLayoutTests: XCTestCase {
         /// The screen's insets at the top and sides: the status bar's band, about as on the
         /// device, and the tab rail.
         let insets: UIEdgeInsets
+        /// The window wider than tall on the device (`\.espadaSidewaysWindow`).
+        let sideways: Bool
     }
 
     /// The test host's own screen keeps an 84 pt strip unsafe at its right, and every hosted
@@ -36,12 +39,17 @@ final class StudyTabsLayoutTests: XCTestCase {
 
     private static let rooms = [
         Room(name: "full", size: CGSize(width: 951, height: 669), sizeClass: .regular,
-             insets: UIEdgeInsets(top: 24, left: 0, bottom: 0, right: 84)),
+             insets: UIEdgeInsets(top: 24, left: 0, bottom: 0, right: 84), sideways: true),
         Room(name: "split", size: CGSize(width: 469 + hostStrip, height: 669), sizeClass: .compact,
-             insets: UIEdgeInsets(top: 24, left: 84, bottom: 0, right: hostStrip)),
+             insets: UIEdgeInsets(top: 24, left: 84, bottom: 0, right: hostStrip), sideways: false),
         // Folded: the Duo's outer display, like any iPhone (its tab bar is at the bottom).
         Room(name: "phone", size: CGSize(width: 466 + hostStrip, height: 678), sizeClass: .compact,
-             insets: UIEdgeInsets(top: 54, left: 0, bottom: 0, right: hostStrip)),
+             insets: UIEdgeInsets(top: 54, left: 0, bottom: 0, right: hostStrip), sideways: false),
+        // Upright: regular both ways but taller than wide, so the title bar stays over the one
+        // row, as on the iPad and a Max iPhone held sideways. (Where the Duo's tab bar sits
+        // upright isn't measured: none at the sides here.)
+        Room(name: "upright", size: CGSize(width: 669 + hostStrip, height: 951), sizeClass: .regular,
+             insets: UIEdgeInsets(top: 24, left: 0, bottom: 0, right: hostStrip), sideways: false),
     ]
 
     /// The index column's width beside the article, and its hairline (`DictionaryView`).
@@ -122,24 +130,25 @@ final class StudyTabsLayoutTests: XCTestCase {
     }
 
     func test_dictionary_bandOverTheIndexColumn_matchesTheRest() throws {
-        // Full screen only: Split View has no index column.
-        let room = Self.rooms[0]
-        for theme in [AppTheme.mutedLila, .trueDark] {
-            let hosted = try hostDictionary(room: room, theme: theme)
-            defer { close(hosted.window) }
-            let label = "dictionary-index-\(theme.rawValue)"
-            let index = try XCTUnwrap(indexList(in: hosted.window), "\(label): no index column")
-            let article = try XCTUnwrap(articleList(in: hosted.window, room: room))
-            let headerBottom = Self.headerBottom(of: article, in: hosted.window)
-            scroll(index, by: 900)
-            let picture = try pixels(hosted.window)
-            try saveSnapshot(hosted.window, named: "\(label)-scrolled")
-            // Under the title bar and the header, the band over the index column was lighter
-            // than beside it. Compare the same rows on each side, clear of any control: the
-            // header's bottom margin, and the window's top row.
-            for row in [0, Int(headerBottom) - 4] {
-                let left = picture.rgb(x: 150, y: row), right = picture.rgb(x: 600, y: row)
-                XCTAssertTrue(Pixels.close(left, right, tolerance: 3), "\(label): row \(row) is \(left) over the index, \(right) beside it")
+        // The wide rooms: Split View and folded have no index column.
+        for room in Self.rooms where room.sizeClass == .regular {
+            for theme in [AppTheme.mutedLila, .trueDark] {
+                let hosted = try hostDictionary(room: room, theme: theme)
+                defer { close(hosted.window) }
+                let label = "dictionary-index-\(room.name)-\(theme.rawValue)"
+                let index = try XCTUnwrap(indexList(in: hosted.window), "\(label): no index column")
+                let article = try XCTUnwrap(articleList(in: hosted.window, room: room))
+                let headerBottom = Self.headerBottom(of: article, in: hosted.window)
+                scroll(index, by: 900)
+                let picture = try pixels(hosted.window)
+                try saveSnapshot(hosted.window, named: "\(label)-scrolled")
+                // Under the title bar and the header, the band over the index column was lighter
+                // than beside it. Compare the same rows on each side, clear of any control: the
+                // header's bottom margin, and the window's top row.
+                for row in [0, Int(headerBottom) - 4] {
+                    let left = picture.rgb(x: 150, y: row), right = picture.rgb(x: 600, y: row)
+                    XCTAssertTrue(Pixels.close(left, right, tolerance: 3), "\(label): row \(row) is \(left) over the index, \(right) beside it")
+                }
             }
         }
     }
@@ -262,7 +271,396 @@ final class StudyTabsLayoutTests: XCTestCase {
         }
     }
 
+    // MARK: One row, full screen
+
+    /// Kevin, 2026-12-13, on the Duo held sideways: "trim this down bc there's a lot of space
+    /// being wasted". The title bar held only the title, the module pill had a row to itself
+    /// and the search (or the Versículo/Capítulo/Libro chips) another: about 170 pt of the
+    /// screen's 669. Full screen, the title, the pill and the tools share one row now, right
+    /// under the status bar's band.
+    func test_fullScreen_titlePillAndToolsShareOneRow() throws {
+        let room = Self.rooms[0]
+        for tab in StudyTab.allCases {
+            let hosted = try host(tab, room: room)
+            defer { close(hosted.window) }
+            let label = "\(tab.title)-\(room.name)"
+            try saveSnapshot(hosted.window, named: "\(label)-one-row")
+            let controller = try XCTUnwrap(hosted.window.rootViewController)
+            let navigation = try XCTUnwrap(Self.navigationController(under: controller), "\(label): no navigation controller")
+            XCTAssertTrue(navigation.isNavigationBarHidden, "\(label): the title bar still takes a row of its own")
+
+            let pill = try pillFrame(tab, in: hosted.window)
+            let tools = try toolsFrame(tab, in: hosted.window)
+            XCTAssertEqual(tools.midY, pill.midY, accuracy: 4, "\(label): the tools (\(tools)) are not on the pill's row (\(pill))")
+            // The title starts the row. (The walk through the accessibility tree doesn't skip
+            // hidden views, so the hidden title bar's title may be among these: the row's is
+            // told apart by where it stands.)
+            let titles = elements(labelled: tab.title, in: hosted.window).map { frame(of: $0, in: hosted.window) }
+            let title = titles.first { abs($0.midY - pill.midY) <= 4 && $0.maxX <= pill.minX + 1 }
+            XCTAssertNotNil(title, "\(label): no title before the pill on its row (titles at \(titles), pill at \(pill))")
+            // From margin to margin: the title at the left, the last tool at the right.
+            let trailing = room.size.width - room.insets.right - 12
+            XCTAssertEqual(title?.minX ?? -1, leadingInset(hosted.window) + 12, accuracy: 1, "\(label): the row doesn't start at the margin")
+            let last = try lastToolFrame(tab, onRowOf: pill, in: hosted.window)
+            XCTAssertEqual(last.maxX, trailing, accuracy: 1, "\(label): the row ends at x \(last.maxX), not at the margin (\(trailing))")
+            // Under the status bar's band: the row and its margins, nothing more...
+            let rowBottom = max(pill.maxY, tools.maxY)
+            XCTAssertLessThanOrEqual(rowBottom, room.insets.top + 52, "\(label): the controls end too low")
+            // ...but Diccionarios' context banner («Juan 3:16 · «prueba»»): under the row, so
+            // the title stays on top.
+            var headerEnd = room.insets.top + 64
+            if tab == .dictionary {
+                let clear = try XCTUnwrap(element(labelled: "Limpiar selección", in: hosted.window), "\(label): no banner, so its place goes unchecked")
+                let banner = frame(of: clear, in: hosted.window)
+                XCTAssertGreaterThan(banner.minY, rowBottom, "\(label): the banner is not under the row")
+                headerEnd = banner.maxY + 12
+            }
+            if tab != .lexicon {
+                let list = try XCTUnwrap(articleList(in: hosted.window, room: room, columns: tab == .dictionary), "\(label): no list")
+                XCTAssertLessThanOrEqual(Self.headerBottom(of: list, in: hosted.window), headerEnd, "\(label): the header is still tall")
+            }
+        }
+    }
+
+    /// In the app the tabs sit in a TabView whose own modifier (`espadaChromeVisibility`, the
+    /// Bible's hide-while-reading) also sets the title bar's visibility: the tab's choice to
+    /// hide it must still win there.
+    func test_fullScreen_insideTheTabView_theTitleBarStaysHidden() throws {
+        let room = Self.rooms[0]
+        let chrome = ChromeScrollController()
+        let tabs = TabView {
+            LexiconView()
+                .tabItem { Label("Léxico", systemImage: "character.book.closed") }
+        }
+        .espadaChromeVisibility(chrome)
+        let hosted = try host(tabs, room: room, theme: .mutedLila, session: StudySession(), store: ModuleStore(), checkInsets: false)
+        defer { close(hosted.window) }
+        spin(seconds: 1.2)
+        try saveSnapshot(hosted.window, named: "lexicon-tabview-full")
+        let controller = try XCTUnwrap(hosted.window.rootViewController)
+        let navigation = try XCTUnwrap(Self.navigationController(under: controller), "no navigation controller in the TabView")
+        XCTAssertTrue(navigation.isNavigationBarHidden, "inside the TabView the title bar came back")
+    }
+
+    /// Upright (and on the iPad, and a Max iPhone held sideways) the window is regular too, so
+    /// the pill and the tools share one row; but the title bar stays, over the row, and the
+    /// context banner above the row, as in two rows.
+    func test_upright_keepsItsTitleBar_overOneRow() throws {
+        let room = try XCTUnwrap(Self.rooms.first { $0.name == "upright" })
+        for tab in StudyTab.allCases {
+            let hosted = try host(tab, room: room)
+            defer { close(hosted.window) }
+            let label = "\(tab.title)-\(room.name)"
+            try saveSnapshot(hosted.window, named: "\(label)-one-row")
+            let controller = try XCTUnwrap(hosted.window.rootViewController)
+            let navigation = try XCTUnwrap(Self.navigationController(under: controller), "\(label): no navigation controller")
+            XCTAssertFalse(navigation.isNavigationBarHidden, "\(label): the title bar is gone")
+            let bar = navigation.navigationBar.convert(navigation.navigationBar.bounds, to: hosted.window)
+
+            let pill = try pillFrame(tab, in: hosted.window)
+            let tools = try toolsFrame(tab, in: hosted.window)
+            XCTAssertEqual(tools.midY, pill.midY, accuracy: 4, "\(label): the tools (\(tools)) are not on the pill's row (\(pill))")
+            let rowTop = min(pill.minY, tools.minY)
+            XCTAssertGreaterThanOrEqual(rowTop, bar.maxY, "\(label): the row (from y \(rowTop)) is not under the title bar (to y \(bar.maxY))")
+            // The title is the bar's: none starts the row.
+            let titles = elements(labelled: tab.title, in: hosted.window).map { frame(of: $0, in: hosted.window) }
+            XCTAssertFalse(titles.contains { abs($0.midY - pill.midY) <= 4 }, "\(label): a title in the row as well as in the bar")
+            // From margin to margin: the pill at the left, the last tool at the right.
+            XCTAssertEqual(pill.minX, leadingInset(hosted.window) + 12, accuracy: 1, "\(label): the row doesn't start at the margin")
+            let last = try lastToolFrame(tab, onRowOf: pill, in: hosted.window)
+            let trailing = room.size.width - room.insets.right - 12
+            XCTAssertEqual(last.maxX, trailing, accuracy: 1, "\(label): the row ends at x \(last.maxX), not at the margin (\(trailing))")
+            if tab == .dictionary {
+                let clear = try XCTUnwrap(element(labelled: "Limpiar selección", in: hosted.window), "\(label): no banner, so its place goes unchecked")
+                XCTAssertLessThan(frame(of: clear, in: hosted.window).maxY, rowTop, "\(label): the banner is not above the row")
+            }
+        }
+    }
+
+    /// The window's shape as the app's root hands it down, changed while a screen is up.
+    private final class WindowShape: ObservableObject {
+        @Published var sizeClass: UserInterfaceSizeClass = .regular
+        @Published var sideways = true
+    }
+
+    private struct ShapedWindow: View {
+        @ObservedObject var shape: WindowShape
+        let screen: AnyView
+        var body: some View {
+            screen
+                .environment(\.horizontalSizeClass, shape.sizeClass)
+                .environment(\.espadaWideWindow, shape.sizeClass == .regular)
+                .environment(\.espadaSidewaysWindow, shape.sideways)
+        }
+    }
+
+    /// Turning the Duo upright, opening Split View or folding it changes the header's
+    /// arrangement on a screen already up. The search stays the same field, with its focus and
+    /// its text (the arrangements share one `AnyLayout`), and the title bar comes back when
+    /// the title leaves the row, and goes again when it returns. Narrowed mid-search, the
+    /// index comes up under the search, as when the search is tapped in a narrow window.
+    func test_turningAndFolding_keepTheSearch_andTheTitleBarFollows() throws {
+        let steps: [(name: String, sizeClass: UserInterfaceSizeClass, sideways: Bool)] = [
+            ("upright", .regular, false), ("split", .compact, false), ("full", .regular, true),
+        ]
+        for tab in [StudyTab.dictionary, .lexicon] {
+            let shape = WindowShape()
+            let screen = tab == .dictionary ? AnyView(DictionaryView()) : AnyView(LexiconView())
+            let hosted = try host(
+                ShapedWindow(shape: shape, screen: screen),
+                room: Self.rooms[0], theme: .mutedLila, session: StudySession(), store: ModuleStore()
+            )
+            defer { close(hosted.window) }
+            spin(seconds: 1.2)
+            let controller = try XCTUnwrap(hosted.window.rootViewController)
+            func barHidden() -> Bool? { Self.navigationController(under: controller)?.isNavigationBarHidden }
+            XCTAssertEqual(barHidden(), true, "\(tab.title)-full: the title bar shows")
+
+            hosted.window.makeKey()
+            let field = try XCTUnwrap(textFields(in: hosted.window).first, "\(tab.title): no search field")
+            XCTAssertTrue(field.becomeFirstResponder(), "\(tab.title): the search would not take the focus")
+            field.insertText("prue")
+            spin(seconds: 0.6)
+            XCTAssertEqual(field.text, "prue", "\(tab.title): typing didn't reach the search")
+            for step in steps {
+                shape.sizeClass = step.sizeClass
+                shape.sideways = step.sideways
+                spin(seconds: 1)
+                let label = "\(tab.title)-\(step.name)"
+                XCTAssertTrue(textFields(in: hosted.window).contains { $0 === field }, "\(label): the search field was built anew")
+                XCTAssertTrue(field.isFirstResponder, "\(label): the search lost the focus")
+                XCTAssertEqual(field.text, "prue", "\(label): the search lost its text")
+                XCTAssertEqual(barHidden(), step.sizeClass == .regular && step.sideways, "\(label): the title bar")
+                // The step really reached the screen: narrow windows have «Índice» and two rows.
+                let compact = step.sizeClass == .compact
+                XCTAssertEqual(element(labelled: "Índice de temas", in: hosted.window) != nil, compact, "\(label): «Índice»")
+                XCTAssertEqual(element(labelled: "Cancelar", in: hosted.window) != nil, compact, "\(label): the index under the search")
+                let pill = try pillFrame(tab, in: hosted.window)
+                let search = field.convert(field.bounds, to: hosted.window)
+                if compact {
+                    XCTAssertGreaterThan(search.minY, pill.maxY, "\(label): the search under the pill")
+                } else {
+                    XCTAssertEqual(search.midY, pill.midY, accuracy: 4, "\(label): the search on the pill's row")
+                }
+            }
+            field.resignFirstResponder()
+        }
+    }
+
+    /// Comentarios' notes swap between «Cargando…», the empty state and the list on every
+    /// reload. The header stays the same view through that, so a module picker opened while
+    /// the notes load is still open when they arrive.
+    func test_commentary_reloading_keepsTheModulePickerOpen() throws {
+        let hosted = try hostCommentary(room: Self.rooms[0], theme: .mutedLila)
+        defer { close(hosted.window) }
+        func sheet() -> UIViewController? { hosted.window.rootViewController?.presentedViewController }
+        defer {
+            sheet()?.dismiss(animated: false)
+            spin(seconds: 0.3)
+        }
+        hosted.window.makeKey()
+        let pill = try XCTUnwrap(
+            element(where: { $0.hasPrefix(StudyTab.commentary.pillTitle + ":") }, in: hosted.window), "no module pill"
+        )
+        XCTAssertTrue(pill.accessibilityActivate(), "the pill took no action")
+        spin(seconds: 2) { sheet() != nil }
+        XCTAssertNotNil(sheet(), "the module picker didn't open")
+        for loading in [true, false] {
+            hosted.session.isLoadingCommentary = loading
+            spin(seconds: 1)
+            XCTAssertNotNil(sheet(), "the module picker closed as «Cargando…» \(loading ? "came" : "went")")
+        }
+    }
+
+    /// Split View and folded keep their title bar and both rows: the pill on its own, the
+    /// tools under it, each where it stood before (measured on the old header, 2026-12-13).
+    func test_narrowRooms_keepTheTitleBarAndTwoRows() throws {
+        // The pill's and the tools' frames: x, y, width, height.
+        let before: [String: (pill: CGRect, tools: CGRect)] = [
+            "Diccionarios-split": (CGRect(x: 96, y: 133.667, width: 188.333, height: 31.333), CGRect(x: 136.333, y: 187.333, width: 205.333, height: 22)),
+            "Comentarios-split": (CGRect(x: 96, y: 90, width: 190.667, height: 31.333), CGRect(x: 96, y: 129.333, width: 74.667, height: 26.333)),
+            "Léxicos-split": (CGRect(x: 96, y: 96.333, width: 151.333, height: 31.333), CGRect(x: 135.667, y: 150, width: 233.667, height: 22)),
+            "Diccionarios-phone": (CGRect(x: 12, y: 163.667, width: 188.333, height: 31.333), CGRect(x: 52.333, y: 217.333, width: 286.333, height: 22)),
+            "Comentarios-phone": (CGRect(x: 12, y: 120, width: 190.667, height: 31.333), CGRect(x: 12, y: 159.333, width: 74.667, height: 26.333)),
+            "Léxicos-phone": (CGRect(x: 12, y: 126.333, width: 151.333, height: 31.333), CGRect(x: 51.667, y: 180, width: 314.667, height: 22)),
+        ]
+        for room in Self.rooms where room.sizeClass == .compact {
+            for tab in StudyTab.allCases {
+                let hosted = try host(tab, room: room)
+                defer { close(hosted.window) }
+                let label = "\(tab.title)-\(room.name)"
+                let controller = try XCTUnwrap(hosted.window.rootViewController)
+                let navigation = try XCTUnwrap(Self.navigationController(under: controller), "\(label): no navigation controller")
+                XCTAssertFalse(navigation.isNavigationBarHidden, "\(label): the title bar is gone")
+                let pill = try pillFrame(tab, in: hosted.window)
+                let tools = try toolsFrame(tab, in: hosted.window)
+                XCTAssertGreaterThan(tools.minY, pill.maxY, "\(label): the tools left the row under the pill")
+                let old = try XCTUnwrap(before[label], "\(label): no measurement from before")
+                for (name, now, was) in [("pill", pill, old.pill), ("tools", tools, old.tools)] {
+                    let moved = [now.minX - was.minX, now.minY - was.minY, now.width - was.width, now.height - was.height]
+                    XCTAssertTrue(moved.allSatisfy { abs($0) < 0.5 }, "\(label): the \(name) moved from \(was) to \(now)")
+                }
+                // Under the tools, the header's bottom margin, 10 pt as in the old header (the
+                // search's capsule reaches 8 pt below its field; the chips fill their row).
+                if tab != .lexicon {
+                    let list = try XCTUnwrap(articleList(in: hosted.window, room: room, columns: false), "\(label): no list")
+                    let rowBottom = tab == .commentary ? tools.maxY : tools.maxY + 8
+                    XCTAssertEqual(Self.headerBottom(of: list, in: hosted.window), rowBottom + 10, accuracy: 0.5, "\(label): the header's bottom margin changed")
+                }
+                // «Índice» ends the pill's row, at the right margin, as before.
+                if tab != .commentary {
+                    let index = try XCTUnwrap(element(labelled: "Índice de temas", in: hosted.window), "\(label): no «Índice»")
+                    let button = frame(of: index, in: hosted.window)
+                    XCTAssertEqual(button.midY, pill.midY, accuracy: 1, "\(label): «Índice» left the pill's row")
+                    XCTAssertEqual(button.maxX, room.size.width - room.insets.right - 12, accuracy: 1, "\(label): «Índice» is off the right margin")
+                }
+            }
+        }
+    }
+
+    /// A long module name gives way in the one row: the pill shortens its name, to no less
+    /// than a good part of it, and the search keeps its room, «Buscar» whole beside it. A
+    /// short name shows whole.
+    func test_oneRow_longModuleNameGivesWay_shortOneShowsWhole() throws {
+        let room = Self.rooms[0]
+        let names = ["Diccionario de prueba con un título muy largo, más que el de cualquier módulo real", "DPrueba"]
+        for name in names {
+            let module = ModuleInfo(
+                path: "/prueba/\(name.count).dcti", filename: "\(name.count).dcti", title: name, abbreviation: "",
+                kind: .dictionary, encrypted: false, hasStrongs: false, version: 1
+            )
+            let pill = ModulePickerMenu(title: "Diccionario", kind: .dictionary, modules: [module], selectedPath: module.path) { _ in }
+            let ideal = UIHostingController(rootView: pill.environment(ThemeManager()))
+                .sizeThatFits(in: CGSize(width: 2000, height: 200))
+            // The dictionary tab's row (`DictionaryView`), with this pill.
+            let header = StudyHeader(layout: .oneRowWithTitle, title: "Diccionarios") {
+                EmptyView()
+            } pill: {
+                pill
+            } accessory: {
+                EmptyView()
+            } tools: {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                    TextField("Palabra / tema…", text: .constant(""))
+                }
+                .espadaSearchFieldCapsule()
+                Button("Buscar") {}
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+            }
+            let hosted = try host(
+                header.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top),
+                room: room, theme: .mutedLila, session: StudySession(), store: ModuleStore()
+            )
+            defer { close(hosted.window) }
+            let label = name.count > 20 ? "long" : "short"
+            try saveSnapshot(hosted.window, named: "one-row-\(label)-name")
+            let shown = try pillFrame(.dictionary, in: hosted.window)
+            let field = try toolsFrame(.dictionary, in: hosted.window)
+            let search = try XCTUnwrap(element(labelled: "Buscar", in: hosted.window), "\(label): no «Buscar»")
+            let buscar = frame(of: search, in: hosted.window)
+            if label == "long" {
+                XCTAssertLessThan(shown.width, ideal.width - 40, "\(label): the pill did not give way (\(shown.width) of \(ideal.width))")
+                XCTAssertGreaterThanOrEqual(shown.width, 240, "\(label): the pill gave too much way")
+            } else {
+                XCTAssertEqual(shown.width, ideal.width, accuracy: 1, "\(label): the pill is cut")
+            }
+            XCTAssertLessThan(shown.maxX, field.minX, "\(label): the pill runs into the search")
+            XCTAssertGreaterThanOrEqual(field.width, 200, "\(label): the search field is squeezed")
+            XCTAssertEqual(buscar.midY, field.midY, accuracy: 4, "\(label): «Buscar» left the row")
+            // From margin to margin, whatever the name: the title at the left, «Buscar» at the
+            // right (not a row centred with room to spare at both ends).
+            let title = try XCTUnwrap(element(labelled: "Diccionarios", in: hosted.window), "\(label): no title")
+            XCTAssertEqual(frame(of: title, in: hosted.window).minX, leadingInset(hosted.window) + 12, accuracy: 1, "\(label): the row doesn't start at the margin")
+            XCTAssertEqual(buscar.maxX, room.size.width - room.insets.right - 12, accuracy: 1, "\(label): «Buscar» is off the right margin")
+        }
+    }
+
+    /// Which header each window gets (`StudyHeaderLayout`).
+    func test_layoutRule() {
+        func layout(
+            _ horizontal: UserInterfaceSizeClass, type: DynamicTypeSize = .large, wide: Bool, sideways: Bool, pad: Bool = false
+        ) -> StudyHeaderLayout {
+            StudyHeaderLayout(horizontalSizeClass: horizontal, dynamicTypeSize: type, wideWindow: wide, sideways: sideways, isPad: pad)
+        }
+        // The Duo held sideways, full screen: the title in the row, no title bar.
+        XCTAssertEqual(layout(.regular, wide: true, sideways: true), .oneRowWithTitle)
+        // Upright the Duo keeps its title bar, as the Bible keeps its book to sideways.
+        XCTAssertEqual(layout(.regular, wide: true, sideways: false), .oneRow)
+        // So do the iPad, and a Pro Max on its side (regular × compact: not a wide window).
+        XCTAssertEqual(layout(.regular, wide: true, sideways: true, pad: true), .oneRow)
+        XCTAssertEqual(layout(.regular, wide: false, sideways: true), .oneRow)
+        // Narrow (Split View, folded, an iPhone upright): two rows, as before.
+        XCTAssertEqual(layout(.compact, wide: true, sideways: true), .twoRows)
+        XCTAssertEqual(layout(.compact, wide: false, sideways: false), .twoRows)
+        // The accessibility text sizes need two rows' room; the largest others fit in one.
+        XCTAssertEqual(layout(.regular, type: .accessibility1, wide: true, sideways: true), .twoRows)
+        XCTAssertEqual(layout(.regular, type: .xxxLarge, wide: true, sideways: true), .oneRowWithTitle)
+    }
+
     // MARK: Hosting
+
+    private enum StudyTab: CaseIterable {
+        case dictionary, commentary, lexicon
+
+        /// The tab's title, in the title bar or at the start of the header's row.
+        var title: String {
+            switch self {
+            case .dictionary: "Diccionarios"
+            case .commentary: "Comentarios"
+            case .lexicon: "Léxicos"
+            }
+        }
+
+        /// The module pill's own title, which starts its accessibility label.
+        var pillTitle: String {
+            switch self {
+            case .dictionary: "Diccionario"
+            case .commentary: "Comentario"
+            case .lexicon: "Léxico"
+            }
+        }
+    }
+
+    private func host(_ tab: StudyTab, room: Room) throws -> Hosted {
+        switch tab {
+        case .dictionary:
+            return try hostDictionary(room: room, theme: .mutedLila)
+        case .commentary:
+            return try hostCommentary(room: room, theme: .mutedLila)
+        case .lexicon:
+            let hosted = try host(LexiconView(), room: room, theme: .mutedLila, session: StudySession(), store: ModuleStore())
+            spin(seconds: 1.2)
+            return hosted
+        }
+    }
+
+    private func pillFrame(_ tab: StudyTab, in window: UIWindow) throws -> CGRect {
+        let pill = try XCTUnwrap(element(where: { $0.hasPrefix(tab.pillTitle + ":") }, in: window), "\(tab.title): no module pill")
+        return frame(of: pill, in: window)
+    }
+
+    /// What ends a one-row header: «Buscar», or Comentarios' place in the Bible
+    /// (`hostCommentary`'s Mateo 23:1; the list's first card shows it too, lower down).
+    private func lastToolFrame(_ tab: StudyTab, onRowOf pill: CGRect, in window: UIWindow) throws -> CGRect {
+        let label = tab == .commentary ? "Mateo 23:1" : "Buscar"
+        let frames = elements(labelled: label, in: window).map { frame(of: $0, in: window) }
+        return try XCTUnwrap(frames.first { abs($0.midY - pill.midY) <= 4 }, "\(tab.title): no «\(label)» on the pill's row (\(frames))")
+    }
+
+    /// What stands with the pill: the search field, or the «Versículo» chip.
+    private func toolsFrame(_ tab: StudyTab, in window: UIWindow) throws -> CGRect {
+        switch tab {
+        case .commentary:
+            let chip = try XCTUnwrap(element(labelled: "Versículo", in: window), "no «Versículo» chip")
+            return frame(of: chip, in: window)
+        case .dictionary, .lexicon:
+            let fields = textFields(in: window).map { $0.convert($0.bounds, to: window) }
+            return try XCTUnwrap(fields.min { $0.minY < $1.minY }, "\(tab.title): no search field")
+        }
+    }
 
     private struct Hosted {
         let window: UIWindow
@@ -306,7 +704,11 @@ final class StudyTabsLayoutTests: XCTestCase {
         return hosted
     }
 
-    private func host(_ view: some View, room: Room, theme: AppTheme, session: StudySession, store: ModuleStore) throws -> Hosted {
+    /// `checkInsets` false: the view brings its own bars (a TabView), so the room's insets
+    /// are not what its content gets.
+    private func host(
+        _ view: some View, room: Room, theme: AppTheme, session: StudySession, store: ModuleStore, checkInsets: Bool = true
+    ) throws -> Hosted {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             throw XCTSkip("no window scene in the test host")
         }
@@ -321,6 +723,7 @@ final class StudyTabsLayoutTests: XCTestCase {
         let root = view
             .environment(\.horizontalSizeClass, room.sizeClass)
             .environment(\.espadaWideWindow, room.sizeClass == .regular)
+            .environment(\.espadaSidewaysWindow, room.sideways)
             .environment(store)
             .environment(session)
             .environment(themes)
@@ -343,10 +746,12 @@ final class StudyTabsLayoutTests: XCTestCase {
             right: max(0, room.insets.right - own.right)
         )
         spin(seconds: 0.6)
-        // As the article itself gets them, inside the navigation stack.
-        let inner = Self.innermost(controller).view.safeAreaInsets
-        XCTAssertEqual(inner.left, room.insets.left, "\(room.name): the screen's left inset")
-        XCTAssertEqual(inner.right, room.insets.right, "\(room.name): the screen's right inset")
+        if checkInsets {
+            // As the article itself gets them, inside the navigation stack.
+            let inner = Self.innermost(controller).view.safeAreaInsets
+            XCTAssertEqual(inner.left, room.insets.left, "\(room.name): the screen's left inset")
+            XCTAssertEqual(inner.right, room.insets.right, "\(room.name): the screen's right inset")
+        }
         return Hosted(window: window, session: session, store: store)
     }
 

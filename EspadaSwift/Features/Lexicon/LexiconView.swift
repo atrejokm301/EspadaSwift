@@ -25,6 +25,9 @@ struct LexiconView: View {
     /// as a sheet from «Índice».
     private var showsIndexColumn: Bool { horizontalSizeClass == .regular }
 
+    /// Wide, the pill and the search share one row (with the title, on the Duo held sideways).
+    @StudyHeaderLayoutReader private var headerLayout: StudyHeaderLayout
+
     var body: some View {
         @Bindable var session = session
         return NavigationStack {
@@ -45,79 +48,73 @@ struct LexiconView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
+                StudyHeader(layout: headerLayout, title: "Léxicos") {
                     if let banner = session.contextBannerText {
                         ContextBanner(text: banner, strip: false) {
                             session.clearSelection()
                         }
                     }
-                    HStack {
-                        ModulePickerMenu(
-                            title: "Léxico",
-                            kind: .lexicon,
-                            modules: store.modules(of: .lexicon),
-                            selectedPath: session.activeLexiconPath,
-                            availability: session.lexiconAvailability
-                        ) { path in
-                            session.setActiveModule(path: path, kind: .lexicon)
-                        }
-                        Spacer()
-                        if !showsIndexColumn {
-                            TopicIndexButton(enabled: session.activeLexiconPath != nil) {
-                                leaveLookup()
-                                showIndexSheet = true
-                            }
+                } pill: {
+                    ModulePickerMenu(
+                        title: "Léxico",
+                        kind: .lexicon,
+                        modules: store.modules(of: .lexicon),
+                        selectedPath: session.activeLexiconPath,
+                        availability: session.lexiconAvailability
+                    ) { path in
+                        session.setActiveModule(path: path, kind: .lexicon)
+                    }
+                } accessory: {
+                    if !showsIndexColumn {
+                        TopicIndexButton(enabled: session.activeLexiconPath != nil) {
+                            leaveLookup()
+                            showIndexSheet = true
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-
+                } tools: {
                     HStack(spacing: 8) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "globe.europe.africa")
-                                .foregroundStyle(themes.theme.secondaryText)
-                            // Direct bind to session — study taps only write Strong codes here
-                            // Typing brings the index up. SwiftUI also calls this setter with
-                            // the bar's own text when the session writes a code into it, so only
-                            // a real change counts.
-                            TextField("H3068 / G25…", text: Binding(
-                                get: { session.lexiconQueryField },
-                                set: { new in
-                                    let typed = new != session.lexiconQueryField
-                                    session.lexiconQueryField = new
-                                    if typed { beginLookup() }
-                                }
-                            ))
-                                .foregroundStyle(themes.theme.primaryText)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .focused($fieldFocused)
-                                .submitLabel(.search)
-                                .onSubmit { submitSearch() }
-                        }
-                        .espadaSearchFieldCapsule()
-                        Button("Buscar") {
-                            submitSearch()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
-                        if lookingUp {
-                            LookupCancelButton {
-                                leaveLookup()
-                                // The code of the entry shown again, not the half-typed one.
-                                session.lexiconQueryField = shownCode ?? ""
+                        Image(systemName: "globe.europe.africa")
+                            .foregroundStyle(themes.theme.secondaryText)
+                        // Direct bind to session — study taps only write Strong codes here
+                        // Typing brings the index up. SwiftUI also calls this setter with
+                        // the bar's own text when the session writes a code into it, so only
+                        // a real change counts.
+                        TextField("H3068 / G25…", text: Binding(
+                            get: { session.lexiconQueryField },
+                            set: { new in
+                                let typed = new != session.lexiconQueryField
+                                session.lexiconQueryField = new
+                                if typed { beginLookup() }
                             }
+                        ))
+                            .foregroundStyle(themes.theme.primaryText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($fieldFocused)
+                            .submitLabel(.search)
+                            .onSubmit { submitSearch() }
+                    }
+                    .espadaSearchFieldCapsule()
+                    Button("Buscar") {
+                        submitSearch()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    if lookingUp {
+                        LookupCancelButton {
+                            leaveLookup()
+                            // The code of the entry shown again, not the half-typed one.
+                            session.lexiconQueryField = shownCode ?? ""
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
                 }
-                .espadaStudyHeader()
             }
             .espadaThemedScreen()
             .navigationTitle("Léxicos")
             .navigationBarTitleDisplayMode(.inline)
+            // On the Duo held sideways the title stands in the header's row instead.
+            .toolbar(headerLayout.titleInRow ? .hidden : .automatic, for: .navigationBar)
             // RV1960 word tap → resolve → strongCode → bar must show H/G, never Spanish
             .onChange(of: session.strongCode) { _, new in
                 if let new, StrongNormalizer.looksLikeStrong(new) {
@@ -186,7 +183,11 @@ struct LexiconView: View {
                 if focused { beginLookup() }
             }
             .onChange(of: showsIndexColumn) { _, column in
-                if column { browser.endLookup() } // rotated / widened: the column takes over
+                if column {
+                    browser.endLookup() // rotated / widened: the column takes over
+                } else if fieldFocused {
+                    beginLookup() // folded / narrowed mid-search: the index comes back under the bar
+                }
             }
             .sheet(isPresented: $showIndexSheet) {
                 TopicIndexSheet(

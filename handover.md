@@ -644,6 +644,77 @@ Open:
   «Índice · N temas» strip.
 - **Index widths differ:** Léxicos' index column is 320 pt, Diccionarios' 300.
 
+## Study headers in one row — 2026-12-13 (later)
+
+> **On Kevin's Duo** since 2026-12-13 16:41 (his "Yes install it"): dev Release, bundle version 3,
+> `NO_DEVICE_INSTALL=1 ./build-release.sh`, then `devicectl device install` (69/69 + 168/168 bitcode). The library's
+> 641 files were unchanged; the settings plist was rewritten by the app at launch (+1 byte). Committed the same day
+> at his "yes put it in git". Not on TestFlight.
+
+Kevin's next screenshots (Duo, full screen sideways) showed Léxicos and Comentarios spending ~170 pt of 669 on
+three things: the title bar, the module pill alone on a row, and the search (or the scope chips) on another row.
+His words: "a lot of space being wasted".
+
+What changed:
+- **`StudyHeader`** (Features/Shared/StudyHeader.swift) builds the header for all three tabs from four parts:
+  - banner;
+  - pill;
+  - accessory (the «Índice» button);
+  - tools: search + «Buscar» + «Cancelar», or Comentarios' chips + location.
+  - It swaps `HStackLayout`/`VStackLayout` inside one `AnyLayout`, so the TextField keeps its identity, focus
+    and text when the window changes width. Don't turn this into if/else or ViewThatFits.
+- **`StudyHeaderLayout`** (EspadaAdaptivePresentation.swift) picks the arrangement:
+  - `.twoRows`, for a compact width or an accessibility text size: the old layout, unchanged to 0.5 pt (tested).
+  - `.oneRow`, for a regular width (iPad, the Duo upright, a Max iPhone held sideways): pill and tools on one
+    row, title bar kept.
+  - `.oneRowWithTitle`, for the Duo's inner display held sideways (wide window, wider than tall, not iPad): the
+    title bar is hidden and the tab's title starts the row. The header is ~75 pt instead of ~170.
+- **`espadaSidewaysWindow`** is a new environment flag, set by `espadaWideWindowFlag()` at the root. It is true
+  when the window, safe areas included, is wider than tall.
+- **The context banner** (Diccionarios' «Juan 3:16 · «palabra»») goes under the row when the title is in it, so
+  the title stays on top. In two rows it stays above, as before.
+
+- **Comentarios' location** («Mateo 23:1») stays on one line and shrinks to 80% at most beside a long
+  commentary name, so the row never grows a second line.
+- **Diccionarios rebuilt its search box at every fold.** `body` put the header's `.safeAreaInset` straight
+  on `mainArea`, an if/else (index column vs overlay). Every size-class change (fold, unfold, Split View) built
+  the TextField anew: the keyboard dropped, the text stayed. Léxicos wraps its content in a `VStack` and never
+  had this. Diccionarios now does the same, and keeps the field, focus and text through every change (tested).
+  ad97b37 attaches the header the same way, so this is older than the one-row work. That is read from the
+  code; the old build was not run.
+- **Comentarios had the same flaw, on reloads.** Its notes swap between «Cargando…», the empty state and the
+  list on every reload, and the header was rebuilt each time. A module picker opened during a load closed when
+  the notes arrived; the new test showed it (2 failures) before `content` got the same `VStack`.
+- **Folded or narrowed mid-search**, Diccionarios and Léxicos now bring the index up under the search, as a
+  tap on the search does in a narrow window. Before, the keyboard stayed up over the article with no index and
+  no «Cancelar» until the next key.
+
+Tests: `StudyTabsLayoutTests` now has 16, run in four rooms: full screen sideways, Split View, folded, and
+upright (669 × 951; where the Duo's tab bar sits upright isn't measured). They check:
+- **Full screen:**
+  - title, pill and tools share one row, and the title bar is hidden;
+  - the row starts at the leading inset + 12 and ends 12 pt before the trailing inset (±1);
+  - the row ends by top inset + 52 pt;
+  - the header, banner aside, ends by top inset + 64 pt.
+- **Upright:** the title bar stays, with one row under it.
+- **Inside a TabView** with `espadaChromeVisibility`, the title bar stays hidden.
+- **Split and folded:** title bar kept, two rows. The pill, the tools, «Índice de temas» and the header's
+  bottom sit where the old code put them, within 0.5–1 pt.
+- **Turning and folding with text typed:** the search field is the same UIKit object at every step, keeps its
+  focus and text, and the title bar hides only when the window is regular and sideways. Each step proves it
+  reached the screen (narrow: «Índice», two rows, the index up with «Cancelar»; wide: one row).
+- **Comentarios reloading** (`isLoadingCommentary` on, then off) leaves an open module picker open.
+- **A long module name:** the pill truncates and the field keeps ≥ 200 pt; a short name shows whole.
+- **The rule itself:** sideways Duo, upright, iPad, Max sideways, compact, accessibility sizes.
+
+`EspadaAdaptiveTests.test_sidewaysFlag_followsTheWindowsShape` covers the flag, including a window whose safe
+areas tip it from square to sideways. On the old code the full-screen and TabView tests failed (15 failures).
+The narrow rooms passed there; their pill and tool positions come from that run. The header-bottom figure for
+those rooms comes from reading the old code's paddings; the old code wasn't run to measure it.
+
+Full suite on a temporary Duo simulator, 2026-12-13, after the second review's fixes: 649 tests, 0 failures, 35 skipped
+(640 before; +8 layout, +1 adaptive).
+
 ---
 
 ## Known issues / gotchas

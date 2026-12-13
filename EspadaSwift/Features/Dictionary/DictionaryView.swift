@@ -19,95 +19,95 @@ struct DictionaryView: View {
     /// (iPhone, narrow Split View) open it as a sheet from «Índice».
     private var showsIndexColumn: Bool { horizontalSizeClass == .regular }
 
+    /// Wide, the pill and the search share one row (with the title, on the Duo held sideways).
+    @StudyHeaderLayoutReader private var headerLayout: StudyHeaderLayout
+
     var body: some View {
         NavigationStack {
-            mainArea
+            // One container around both layouts, as Léxicos has. Hung straight on the if/else,
+            // the header (the search, its focus) was built anew at every fold, unfold or
+            // Split View change.
+            VStack(spacing: 0) { mainArea }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    VStack(spacing: 0) {
+                    StudyHeader(layout: headerLayout, title: "Diccionarios") {
                         if let banner = session.contextBannerText {
                             ContextBanner(text: banner, strip: false) {
                                 session.clearSelection()
                                 query = ""
                             }
                         }
-                        HStack {
-                            ModulePickerMenu(
-                                title: "Diccionario",
-                                kind: .dictionary,
-                                modules: store.modules(of: .dictionary),
-                                selectedPath: session.activeDictionaryPath,
-                                availability: session.dictionaryAvailability
-                            ) { path in
-                                session.setActiveModule(path: path, kind: .dictionary)
-                            }
-                            Spacer()
-                            if !showsIndexColumn {
-                                TopicIndexButton(enabled: session.activeDictionaryPath != nil) {
-                                    leaveLookup()
-                                    showIndexSheet = true
-                                }
+                    } pill: {
+                        ModulePickerMenu(
+                            title: "Diccionario",
+                            kind: .dictionary,
+                            modules: store.modules(of: .dictionary),
+                            selectedPath: session.activeDictionaryPath,
+                            availability: session.dictionaryAvailability
+                        ) { path in
+                            session.setActiveModule(path: path, kind: .dictionary)
+                        }
+                    } accessory: {
+                        if !showsIndexColumn {
+                            TopicIndexButton(enabled: session.activeDictionaryPath != nil) {
+                                leaveLookup()
+                                showIndexSheet = true
                             }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-
+                    } tools: {
                         HStack(spacing: 8) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "magnifyingglass")
-                                    .foregroundStyle(themes.theme.secondaryText)
-                                // Typing brings the index up. SwiftUI also calls this setter
-                                // with the bar's own text when the session writes a word into it
-                                // (measured: a module switch mid-lookup re-sent «Fe»), so only a
-                                // real change counts.
-                                TextField("Palabra / tema…", text: Binding(
-                                    get: { query },
-                                    set: { new in
-                                        let typed = new != query
-                                        query = new
-                                        if typed { beginLookup() }
-                                    }
-                                ))
-                                    .foregroundStyle(themes.theme.primaryText)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .focused($fieldFocused)
-                                    .submitLabel(.search)
-                                    .onSubmit { submitSearch() }
-                                if !query.isEmpty {
-                                    Button {
-                                        query = ""
-                                        // While looking a word up, ⓧ only clears what was typed:
-                                        // the article underneath stays for Cancelar.
-                                        if !lookingUp { session.clearSelection() }
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .foregroundStyle(themes.theme.secondaryText)
-                                    }
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(themes.theme.secondaryText)
+                            // Typing brings the index up. SwiftUI also calls this setter
+                            // with the bar's own text when the session writes a word into it
+                            // (measured: a module switch mid-lookup re-sent «Fe»), so only a
+                            // real change counts.
+                            TextField("Palabra / tema…", text: Binding(
+                                get: { query },
+                                set: { new in
+                                    let typed = new != query
+                                    query = new
+                                    if typed { beginLookup() }
                                 }
-                            }
-                            .espadaSearchFieldCapsule()
-                            Button("Buscar") {
-                                submitSearch()
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.capsule)
-                            .controlSize(.small)
-                            if lookingUp {
-                                LookupCancelButton {
-                                    leaveLookup()
-                                    query = session.selectedWord ?? "" // the word shown again
+                            ))
+                                .foregroundStyle(themes.theme.primaryText)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .focused($fieldFocused)
+                                .submitLabel(.search)
+                                .onSubmit { submitSearch() }
+                            if !query.isEmpty {
+                                Button {
+                                    query = ""
+                                    // While looking a word up, ⓧ only clears what was typed:
+                                    // the article underneath stays for Cancelar.
+                                    if !lookingUp { session.clearSelection() }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(themes.theme.secondaryText)
                                 }
                             }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 10)
+                        .espadaSearchFieldCapsule()
+                        Button("Buscar") {
+                            submitSearch()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        if lookingUp {
+                            LookupCancelButton {
+                                leaveLookup()
+                                query = session.selectedWord ?? "" // the word shown again
+                            }
+                        }
                     }
-                    .espadaStudyHeader()
                 }
                 .espadaThemedScreen()
                 .navigationTitle("Diccionarios")
                 .navigationBarTitleDisplayMode(.inline)
+                // On the Duo held sideways the title stands in the header's row instead.
+                .toolbar(headerLayout.titleInRow ? .hidden : .automatic, for: .navigationBar)
             .onChange(of: session.selectedWord) { old, new in
                 // A search re-spelling its own word («justificacion» → «justificación», a moment
                 // after Return) is the same word: it never overwrites a new word being typed, and
@@ -145,7 +145,11 @@ struct DictionaryView: View {
                 if focused { beginLookup() }
             }
             .onChange(of: showsIndexColumn) { _, column in
-                if column { browser.endLookup() } // rotated / widened: the column takes over
+                if column {
+                    browser.endLookup() // rotated / widened: the column takes over
+                } else if fieldFocused {
+                    beginLookup() // folded / narrowed mid-search: the index comes back under the bar
+                }
             }
             .task(id: "\(session.selectedWord ?? "")-\(session.activeDictionaryPath ?? "")") {
                 if query.isEmpty, let w = session.selectedWord {

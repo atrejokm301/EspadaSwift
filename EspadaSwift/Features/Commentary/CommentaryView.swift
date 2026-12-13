@@ -5,46 +5,50 @@ struct CommentaryView: View {
     @Environment(ModuleStore.self) private var store
     @Environment(ThemeManager.self) private var themes
 
+    /// Wide, the pill and the scope chips share one row (with the title, on the Duo held
+    /// sideways).
+    @StudyHeaderLayoutReader private var headerLayout: StudyHeaderLayout
+
     var body: some View {
         @Bindable var session = session
         NavigationStack {
-            content
+            // One container around «Cargando…», the empty state and the list. Hung straight on
+            // that if/else, the header was built anew at every reload, and an open module picker
+            // closed when the notes arrived.
+            VStack(spacing: 0) { content }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    VStack(spacing: 0) {
+                    StudyHeader(layout: headerLayout, title: "Comentarios") {
                         if let banner = session.contextBannerText {
                             ContextBanner(text: banner, strip: false) {
                                 session.clearSelection()
                             }
                         }
-                        HStack {
-                            ModulePickerMenu(
-                                title: "Comentario",
-                                kind: .commentary,
-                                modules: store.modules(of: .commentary),
-                                selectedPath: session.activeCommentaryPath,
-                                availability: session.commentaryAvailability
-                            ) { path in
-                                session.setActiveModule(path: path, kind: .commentary)
-                            }
-                            Spacer()
+                    } pill: {
+                        ModulePickerMenu(
+                            title: "Comentario",
+                            kind: .commentary,
+                            modules: store.modules(of: .commentary),
+                            selectedPath: session.activeCommentaryPath,
+                            availability: session.commentaryAvailability
+                        ) { path in
+                            session.setActiveModule(path: path, kind: .commentary)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-
-                        HStack(spacing: 8) {
-                            scopeChip("Versículo", isOn: $session.commentaryVerseScope)
-                            scopeChip("Capítulo", isOn: $session.commentaryChapterScope)
-                            scopeChip("Libro", isOn: $session.commentaryBookScope)
-                            Spacer()
-                            Text(session.locationLabel)
-                                .font(.caption)
-                                .foregroundStyle(themes.theme.secondaryText)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 10)
+                    } accessory: {
+                        EmptyView()
+                    } tools: {
+                        scopeChip("Versículo", isOn: $session.commentaryVerseScope)
+                        scopeChip("Capítulo", isOn: $session.commentaryChapterScope)
+                        scopeChip("Libro", isOn: $session.commentaryBookScope)
+                        Spacer()
+                        Text(session.locationLabel)
+                            .font(.caption)
+                            .foregroundStyle(themes.theme.secondaryText)
+                            // In one row, beside a long commentary name, it shrinks a little
+                            // rather than wrap and make the row taller.
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
-                    .espadaStudyHeader()
                 }
                 .onChange(of: session.commentaryVerseScope) { _, _ in
                     Task { await session.reloadCommentary() }
@@ -58,6 +62,8 @@ struct CommentaryView: View {
                 .espadaThemedScreen()
                 .navigationTitle("Comentarios")
                 .navigationBarTitleDisplayMode(.inline)
+                // On the Duo held sideways the title stands in the header's row instead.
+                .toolbar(headerLayout.titleInRow ? .hidden : .automatic, for: .navigationBar)
                 .task(id: "\(session.book)-\(session.chapter)-\(session.verse)-\(session.activeCommentaryPath ?? "")") {
                     // Dedupe inside session if navigation already loaded this key.
                     await session.reloadCommentary()

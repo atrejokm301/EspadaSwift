@@ -71,23 +71,93 @@ enum EspadaAdaptive {
     }
 }
 
+/// How the study tabs' header (Diccionarios, Comentarios, Léxicos) stands (`StudyHeader`).
+enum StudyHeaderLayout: Equatable {
+    /// The module pill on a row of its own, the search (or the scope chips) under it.
+    case twoRows
+    /// The pill and the search on one row, under the title bar.
+    case oneRow
+    /// One row with the tab's title at its start, and no title bar.
+    case oneRowWithTitle
+
+    /// Wide windows take one row, except at the accessibility text sizes. Only the iPhone
+    /// Duo's inner display held sideways also hides the title bar: there height is scarce
+    /// and the tab rail stands at the side. Upright it keeps the bar, as the Bible keeps its
+    /// book to sideways (`BookLayoutPolicy`); so do the iPad, whose tab bar can stand at the
+    /// top, and a Pro Max on its side (not a wide window).
+    init(
+        horizontalSizeClass: UserInterfaceSizeClass?,
+        dynamicTypeSize: DynamicTypeSize,
+        wideWindow: Bool,
+        sideways: Bool,
+        isPad: Bool
+    ) {
+        guard horizontalSizeClass == .regular, !dynamicTypeSize.isAccessibilitySize else {
+            self = .twoRows
+            return
+        }
+        self = wideWindow && sideways && !isPad ? .oneRowWithTitle : .oneRow
+    }
+
+    var isOneRow: Bool { self != .twoRows }
+
+    /// The title stands in the row, so the title bar is hidden.
+    var titleInRow: Bool { self == .oneRowWithTitle }
+}
+
+/// A study tab's header layout, read from the environment:
+/// `@StudyHeaderLayoutReader private var headerLayout: StudyHeaderLayout`.
+@propertyWrapper
+struct StudyHeaderLayoutReader: DynamicProperty {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.espadaWideWindow) private var wideWindow
+    @Environment(\.espadaSidewaysWindow) private var sideways
+
+    var wrappedValue: StudyHeaderLayout {
+        StudyHeaderLayout(
+            horizontalSizeClass: horizontalSizeClass,
+            dynamicTypeSize: dynamicTypeSize,
+            wideWindow: wideWindow,
+            sideways: sideways,
+            isPad: EspadaAdaptive.isPadDevice
+        )
+    }
+}
+
 extension EnvironmentValues {
     /// Whether the app's window is regular in both dimensions. Set once at the root by
     /// `espadaWideWindowFlag()`; read inside popovers and sheets, which report compact width.
     @Entry var espadaWideWindow: Bool = false
+
+    /// Whether the app's window is wider than it is tall, safe areas included: the iPhone
+    /// Duo's inner display held sideways. Set at the root by `espadaWideWindowFlag()`.
+    @Entry var espadaSidewaysWindow: Bool = false
 }
 
-/// Publishes `\.espadaWideWindow` from the window's own size classes. It updates when the
-/// iPhone Duo folds or unfolds, so open popovers and sheets switch layout with it.
+/// Publishes `\.espadaWideWindow` from the window's own size classes, and
+/// `\.espadaSidewaysWindow` from its shape. They update when the iPhone Duo folds, unfolds or
+/// turns, so open popovers and sheets switch layout with it.
 private struct EspadaWideWindowFlag: ViewModifier {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @State private var sideways = false
 
     func body(content: Content) -> some View {
-        content.environment(
-            \.espadaWideWindow,
-            EspadaAdaptive.isWideWindow(horizontal: horizontalSizeClass, vertical: verticalSizeClass)
-        )
+        content
+            .environment(
+                \.espadaWideWindow,
+                EspadaAdaptive.isWideWindow(horizontal: horizontalSizeClass, vertical: verticalSizeClass)
+            )
+            .environment(\.espadaSidewaysWindow, sideways)
+            // The whole window, its safe areas included, as the Bible measures it for its book.
+            .onGeometryChange(for: Bool.self) { proxy in
+                let insets = proxy.safeAreaInsets
+                return proxy.size.width + insets.leading + insets.trailing
+                    > proxy.size.height + insets.top + insets.bottom
+            } action: { now in
+                sideways = now
+            }
     }
 }
 

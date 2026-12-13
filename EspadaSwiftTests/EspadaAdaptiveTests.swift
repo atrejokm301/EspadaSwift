@@ -217,6 +217,59 @@ final class EspadaAdaptiveTests: XCTestCase {
         XCTAssertEqual(recorder.values.last, true, "open popover missed the unfold")
     }
 
+    private struct SidewaysReader: View {
+        let recorder: Recorder
+        @Environment(\.espadaSidewaysWindow) private var sideways
+        var body: some View {
+            Color.clear
+                .onAppear { recorder.values.append(sideways) }
+                .onChange(of: sideways) { _, now in recorder.values.append(now) }
+        }
+    }
+
+    /// The root's `\.espadaSidewaysWindow` follows the window's shape, safe areas included:
+    /// the Duo's inner display upright, held sideways, folded, sideways again (so each way
+    /// across after the first); then a window that only its insets make wider than tall.
+    @MainActor
+    func test_sidewaysFlag_followsTheWindowsShape() throws {
+        let shapes: [(size: CGSize, sideways: Bool)] = [
+            (CGSize(width: 669, height: 951), false),
+            (CGSize(width: 951, height: 669), true),
+            (CGSize(width: 466, height: 678), false),
+            (CGSize(width: 951, height: 669), true),
+        ]
+        let recorder = Recorder()
+        let window = try makeWindow()
+        defer { close(window) }
+        window.frame = CGRect(origin: .zero, size: shapes[0].size)
+        let host = UIHostingController(rootView: SidewaysReader(recorder: recorder).espadaWideWindowFlag())
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        for shape in shapes {
+            window.frame = CGRect(origin: .zero, size: shape.size)
+            // Long enough for the measure to land either way: a wrong value would show.
+            spin(timeout: 1)
+            XCTAssertEqual(recorder.values.last, shape.sideways, "a \(shape.size) window")
+        }
+
+        // A square window (not wider than tall), with a 200 pt band at its right, a rail of
+        // sorts. Then half the insets' difference wider: wider than tall as a whole, but
+        // taller than wide between its insets, so only a measure that counts them turns.
+        host.additionalSafeAreaInsets.right = 200
+        window.frame = CGRect(origin: .zero, size: CGSize(width: 800, height: 800))
+        spin(timeout: 1)
+        XCTAssertEqual(recorder.values.last, false, "a square window")
+        let insets = host.view.safeAreaInsets
+        let across = insets.left + insets.right, down = insets.top + insets.bottom
+        XCTAssertGreaterThan(across, down, "the insets (\(insets)) can't turn this window")
+        let size = CGSize(width: 800 + (across - down) / 2, height: 800)
+        window.frame = CGRect(origin: .zero, size: size)
+        spin(timeout: 1)
+        XCTAssertEqual(host.view.safeAreaInsets, insets, "the insets moved with the window, so this proves nothing")
+        XCTAssertLessThan(size.width - across, size.height - down, "between its insets the window isn't taller than wide")
+        XCTAssertEqual(recorder.values.last, true, "a \(size) window, insets \(insets)")
+    }
+
     // MARK: - Folding keeps presented content (no rebuild when `wide` flips)
 
     private final class Appearances { var count = 0 }
