@@ -27,8 +27,10 @@ struct RedLetterText: View {
     var showsCodes: Bool = false
     /// The verse's words while it is open for study: the same text, with taps laid over it.
     var studyTokens: [VerseToken]? = nil
-    /// A hold on one of those words: the verse's own long press.
-    var onHoldWord: (() -> Void)? = nil
+    /// A hold on one of those words, by its place in the text: the verse's own long press.
+    var onHoldWord: ((Range<Int>) -> Void)? = nil
+    /// Words of the verse with a colour of their own.
+    var marks: [WordHighlights.Wording] = []
     /// The verse stands on a fill of its own (selected, or highlighted), where the page's grey is
     /// too faint for its small letters.
     var onFill: Bool = false
@@ -45,7 +47,11 @@ struct RedLetterText: View {
             .accessibilityLabel((verseNumber.map { "\($0). " } ?? "") + ESwordText.spoken(runs))
             .readingDirection(of: runs.lazy.filter { $0.kind == .text }.map(\.text))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .studyWords(studyWords(in: runs), onHold: onHoldWord)
+            .studyWords(studyWords(in: runs), marks: MarkedWords(
+                marks, in: runs,
+                reading: showsCodes ? Self.runs(raw: raw, plainFallback: plainFallback, rtfCell: rtfCell) : nil,
+                lead: marker.utf16.count
+            ), onHold: onHoldWord)
             .modifier(OptionalTextSelection(enabled: allowsSelection))
             .animation(.easeInOut(duration: 0.18), value: size)
             .animation(.easeInOut(duration: 0.18), value: themes.readingFontFamily)

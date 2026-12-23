@@ -853,7 +853,7 @@ final class BookSpreadRenderTests: XCTestCase {
     }
 
     /// Every accessibility element under the window, depth first.
-    private static func accessibilityNodes(in window: UIWindow) -> [NSObject] {
+    private static func accessibilityNodes(in window: UIView) -> [NSObject] {
         var found: [NSObject] = []
         var seen = Set<ObjectIdentifier>()
         func visit(_ object: NSObject, depth: Int) {
@@ -2325,6 +2325,18 @@ final class BookSpreadRenderTests: XCTestCase {
         return try XCTUnwrap(window.rootViewController?.presentedViewController, "a hold brings up the verse's panel")
     }
 
+    /// The same for a word of the open verse, looked for again each time: a hold that arrived as a
+    /// tap studies the word, and the page moves.
+    private func hold(_ finger: SyntheticFinger, word: String, in window: UIWindow) throws {
+        for _ in 0..<3 where window.rootViewController?.presentedViewController == nil {
+            let place = frame(of: try XCTUnwrap(button(word, in: window), word), in: window)
+            finger.hold(at: CGPoint(x: place.midX, y: place.midY), seconds: 0.8)
+            spin(seconds: 2) { window.rootViewController?.presentedViewController != nil }
+        }
+        spin(seconds: 1)
+        XCTAssertNotNil(window.rootViewController?.presentedViewController, "a hold on «\(word)» brings up the panel")
+    }
+
     func test_heldVerse_opensItsPanelBesideIt_andClosesWhenThePhoneTurns() throws {
         // On the inner display it came up from the foot of the screen, far from the finger, and
         // greyed out both pages.
@@ -2361,7 +2373,9 @@ final class BookSpreadRenderTests: XCTestCase {
                     guard wide else { continue }
                     let anchor = try XCTUnwrap(panel.popoverPresentationController)
                     let place = try XCTUnwrap(anchor.sourceView).convert(anchor.sourceRect, to: screen.window)
-                    XCTAssertTrue(place.insetBy(dx: -1, dy: -1).contains(text), "\(what): it points at the verse, \(place) round \(text)")
+                    // At its first half in the list, whose verses are as wide as the page.
+                    let pointed = book ? text : CGRect(x: text.minX, y: text.minY, width: text.width / 2 - 20, height: text.height)
+                    XCTAssertTrue(place.insetBy(dx: -1, dy: -1).contains(pointed), "\(what): it points at the verse, \(place) round \(text)")
                     XCTAssertLessThan(place.height, text.height + 30, "\(what): and at that one only")
                     XCTAssertEqual(list?.contentOffset.y ?? 0, stood ?? 0, accuracy: 0.5, "\(what): the verse stays where it is pointed at")
                     try saveSnapshot(screen.window, named: "held-verse-\(book ? "book" : "list")")
@@ -2405,6 +2419,323 @@ final class BookSpreadRenderTests: XCTestCase {
                 XCTAssertGreaterThan(place.height, 300)
                 XCTAssertTrue(place.contains(middle), "at the page that was held")
                 try saveSnapshot(screen.window, named: "held-verse-long")
+            }
+        }
+    }
+
+    // MARK: Words with a colour of their own
+
+    /// A narrow window reading placeholder verses, the fourth (or `long`, from 0) and every fifth
+    /// after it long enough for words to run over its lines. `inner`: the inner display instead, as
+    /// it is held; `book` with its two pages.
+    private func hostVersesToMark(
+        _ themes: ThemeManager, inner: CGSize? = nil, book: Bool = false, verses count: Int = 9, long first: Int = 3
+    ) throws -> HostedScreen {
+        var verses = Self.placeholderChapter(verses: count, words: 6...12)
+        let text = "Entonces dijo la voz del monte: camino largo hasta la ciudad, y senda clara junto al río de la promesa, para que nadie tema la noche."
+        for n in stride(from: first, to: count, by: 5) { verses[n] = VerseRow(verse: n + 1, raw: text, tokens: [], plain: text) }
+        UserDefaults.standard.set(book, forKey: BookLayoutPolicy.enabledKey)
+        UserDefaults.standard.removeObject(forKey: "espada.highlights")
+        UserDefaults.standard.removeObject(forKey: "espada.wordHighlights")
+        let posture = Posture(wide: inner != nil)
+        posture.sideways = inner.map { $0.width > $0.height } ?? false
+        let screenRight = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).map(\.safeAreaInsets.right).max() ?? 0
+        let screen = try hostBibleScreen(
+            verses, themes: themes, posture: posture, size: inner ?? CGSize(width: 382 + screenRight, height: 678))
+        if inner != nil {
+            // As the phone reports itself open: folded, a popover comes as a sheet.
+            screen.window.traitOverrides.horizontalSizeClass = .regular
+            screen.window.traitOverrides.verticalSizeClass = .regular
+        }
+        screen.window.makeKeyAndVisible()
+        spin(seconds: 6) { !versesOnScreen(screen.window).isEmpty }
+        spin(seconds: 0.8)
+        return screen
+    }
+
+    /// The marked words of a verse on the page, as «word:colour».
+    private func marked(_ screen: HostedScreen, _ verse: Int = 4) -> [String] {
+        guard let row = screen.session.chapterVerses.first(where: { $0.verse == verse }) else { return [] }
+        let page = VerseWords(RedLetterText.runs(raw: row.body, plainFallback: row.plain, rtfCell: row.bodyIsRTF)).list
+        return WordHighlights.colors(of: screen.session.wordHighlights(for: verse), on: page).sorted { $0.key < $1.key }
+            .map { "\(page[$0.key]):\($0.value.rawValue)" }
+    }
+
+    /// The words of the panel that is up, in reading order. (What a sheet holds comes into the
+    /// tree a moment after the sheet does.)
+    private func panelWords(_ window: UIWindow) throws -> [(text: String, picked: Bool, place: CGRect)] {
+        let panel = try XCTUnwrap(window.rootViewController?.presentedViewController?.view, "a panel is up")
+        spin(seconds: 4) { button("Palabras", in: window) != nil }
+        _ = try XCTUnwrap(button("Palabras", in: window), "with its choice")
+        let others = Set(["Versículo", "Palabras", "Cerrar", "Copiar versículo", "Quitar resaltado"] + HighlightColor.allCases.map(\.label))
+        return Self.accessibilityNodes(in: panel).filter { $0.accessibilityTraits.contains(.button) }
+            .map { ($0.accessibilityLabel ?? "", $0.accessibilityTraits.contains(.selected), frame(of: $0, in: window)) }
+            .filter { !others.contains($0.0) }
+    }
+
+    private func expectPicked(_ words: [String], in window: UIWindow, _ what: String = "", line: UInt = #line) throws {
+        var picked: [String] = []
+        spin(seconds: 3) {
+            picked = (try? panelWords(window).filter(\.picked).map(\.text)) ?? []
+            return picked == words
+        }
+        XCTAssertEqual(picked, words, what, line: line)
+    }
+
+    /// The middle of a word of the panel (the page has words of the same name under it).
+    private func panelWord(_ label: String, in window: UIWindow) throws -> CGPoint {
+        let place = try XCTUnwrap(try panelWords(window).first { $0.text == label }?.place, "«\(label)» is in the panel")
+        return CGPoint(x: place.midX, y: place.midY)
+    }
+
+    private func tapSwatch(_ color: HighlightColor, _ finger: SyntheticFinger, in window: UIWindow) throws {
+        let swatch = frame(of: try XCTUnwrap(button(color.label, in: window), color.label), in: window)
+        finger.tap(at: CGPoint(x: swatch.midX, y: swatch.midY))
+        spin(seconds: 4) { window.rootViewController?.presentedViewController == nil }
+        XCTAssertNil(window.rootViewController?.presentedViewController, "a colour closes the panel")
+        spin(seconds: 0.5)
+    }
+
+    func test_heldWord_getsTheColourAlone_andSoDoWordsTappedOrSlidOver() throws {
+        // «unigénito» could only be highlighted with the whole of its verse (2026-12-23).
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.mutedLila, fontSize: 22, family: .inter) { themes in
+                let screen = try hostVersesToMark(themes)
+                let window = screen.window
+                defer { close(window) }
+                guard let finger = SyntheticFinger(window: window) else { throw XCTSkip("no touch synthesis on this system") }
+                screen.session.selectVerse(4)
+                spin(seconds: 6) { button("senda", in: window) != nil }
+                spin(seconds: 0.8)
+
+                // The word that is held stands ready: hold, then a colour.
+                try hold(finger, word: "senda", in: window)
+                try expectPicked(["senda"], in: window)
+                XCTAssertTrue(try XCTUnwrap(button("Palabras", in: window)).accessibilityTraits.contains(.selected))
+                XCTAssertEqual(try panelWords(window).map(\.text).joined(separator: " "), "Entonces dijo la voz del monte camino largo hasta la ciudad y senda clara junto al río de la promesa para que nadie tema la noche", "read in its order")
+                try saveSnapshot(window, named: "words-1-held")
+                try tapSwatch(.pink, finger, in: window)
+                XCTAssertEqual(marked(screen), ["senda:pink"])
+                XCTAssertNil(screen.session.highlightColor(for: 4), "and not the verse")
+                XCTAssertEqual(try XCTUnwrap(button("senda", in: window)).accessibilityValue, "Resaltada en rosa", "VoiceOver says so on the page")
+                XCTAssertEqual(try XCTUnwrap(button("clara", in: window)).accessibilityValue ?? "", "")
+                try saveSnapshot(window, named: "words-2-marked")
+
+                // Another one held, a second tapped, the first left again.
+                try hold(finger, word: "voz", in: window)
+                try expectPicked(["voz"], in: window)
+                finger.tap(at: try panelWord("monte", in: window))
+                try expectPicked(["voz", "monte"], in: window)
+                finger.tap(at: try panelWord("voz", in: window))
+                try expectPicked(["monte"], in: window, "a second tap leaves it")
+                finger.tap(at: try panelWord("monte", in: window))
+                finger.tap(at: try panelWord("voz", in: window))
+                try expectPicked(["voz"], in: window)
+
+                // A finger slid from one word to another takes all between, over the end of a line too.
+                @MainActor func slide(_ words: String..., resting: TimeInterval = 0.05) throws {
+                    finger.drag(through: try words.map { try panelWord($0, in: window) }, resting: resting)
+                }
+                // From the word that was held it goes on: that took it away instead.
+                try slide("voz", "monte")
+                try expectPicked(["voz", "del", "monte"], in: window, "on from the held word")
+                try slide("voz", "la", "voz")
+                try expectPicked(["voz", "del", "monte"], in: window, "and back: as it was")
+                try slide("del", "voz")
+                try expectPicked(["monte"], in: window, "over picked words it leaves them")
+                // However slowly it sets out, either way: a slow one was taken for a tap.
+                finger.tap(at: try panelWord("monte", in: window))
+                for steps in [3, 12, 24, 60] {
+                    for (from, to) in [("voz", "del"), ("del", "voz")] {
+                        let path = [try panelWord(from, in: window), try panelWord(to, in: window)]
+                        for picked in [["voz", "del"], []] {
+                            finger.drag(through: path, steps: steps)
+                            try expectPicked(picked, in: window, "\(from) to \(to) in \(steps) steps")
+                        }
+                    }
+                }
+                finger.tap(at: try panelWord("monte", in: window))
+                // A tap that slips a little is a tap.
+                for picked in [["Entonces", "monte"], ["monte"]] {
+                    let at = try panelWord("Entonces", in: window)
+                    finger.drag(through: [CGPoint(x: at.x - 14, y: at.y), CGPoint(x: at.x + 14, y: at.y)])
+                    try expectPicked(picked, in: window, "slid within one word")
+                }
+                try slide("camino", "ciudad")
+                try expectPicked(["monte", "camino", "largo", "hasta", "la", "ciudad"], in: window)
+                try saveSnapshot(window, named: "words-3-picked")
+                try slide("largo", "ciudad")
+                try expectPicked(["monte", "camino"], in: window, "from a picked word it leaves them")
+                let many = ["monte", "camino", "largo", "hasta", "la", "ciudad", "y", "senda", "clara"]
+                try slide("largo", "ciudad", "clara")
+                try expectPicked(many, in: window, "down a line")
+                try slide("largo", "ciudad", "clara")
+                try expectPicked(["monte", "camino"], in: window)
+                try slide("largo", "clara", resting: 0.4)
+                try expectPicked(many, in: window, "straight down, after resting on the word")
+                XCTAssertNotNil(window.rootViewController?.presentedViewController, "and the panel stays")
+                try tapSwatch(.green, finger, in: window)
+                XCTAssertEqual(marked(screen), many.map { "\($0):green" })
+                try saveSnapshot(window, named: "words-4-marked")
+
+                // Only a marked word that is picked can lose its colour. (With none picked the
+                // button took it from the whole verse, on one tap.)
+                try hold(finger, word: "noche", in: window)
+                try expectPicked(["noche"], in: window)
+                @MainActor func isOff(_ label: String) throws -> Bool {
+                    try XCTUnwrap(button(label, in: window), label).accessibilityTraits.contains(.notEnabled)
+                }
+                XCTAssertTrue(try isOff("Quitar resaltado"))
+                XCTAssertFalse(try isOff("Amarillo"))
+                finger.tap(at: try panelWord("noche", in: window))
+                try expectPicked([], in: window)
+                XCTAssertTrue(try isOff("Quitar resaltado"))
+                XCTAssertTrue(try isOff("Amarillo"), "nothing for a colour to go on")
+                try saveSnapshot(window, named: "words-4-none")
+                XCTAssertTrue(try XCTUnwrap(button("Cerrar", in: window)).accessibilityActivate())
+                spin(seconds: 4) { window.rootViewController?.presentedViewController == nil }
+                spin(seconds: 0.5)
+
+                // Holding one of them takes its whole mark: another colour, or none.
+                try hold(finger, word: "hasta", in: window)
+                try expectPicked(many, in: window)
+                XCTAssertTrue(try XCTUnwrap(button("Verde", in: window)).accessibilityTraits.contains(.selected), "its colour is ticked")
+                try saveSnapshot(window, named: "words-5-again")
+                let remove = frame(of: try XCTUnwrap(button("Quitar resaltado", in: window)), in: window)
+                finger.tap(at: CGPoint(x: remove.midX, y: remove.midY))
+                spin(seconds: 4) { window.rootViewController?.presentedViewController == nil }
+                XCTAssertEqual(marked(screen), [])
+            }
+        }
+    }
+
+    func test_heldVerse_itsPanelCloses_whenTheChapterChangesUnderIt() throws {
+        // A voice reading aloud goes on to the next chapter by itself: a colour then went on that
+        // chapter's verse of the same number.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.mutedLila, fontSize: 22, family: .inter) { themes in
+                for inner in [nil, Self.innerDisplayOpen] {
+                    let screen = try hostVersesToMark(themes, inner: inner)
+                    let window = screen.window
+                    defer { close(window) }
+                    guard let finger = SyntheticFinger(window: window) else { throw XCTSkip("no touch synthesis on this system") }
+                    screen.session.selectVerse(4)
+                    spin(seconds: 6) { button("dijo", in: window) != nil }
+                    spin(seconds: 0.8)
+                    try hold(finger, word: "dijo", in: window)
+                    screen.session.chapter += 1
+                    spin(seconds: 4) { window.rootViewController?.presentedViewController == nil }
+                    XCTAssertNil(window.rootViewController?.presentedViewController, inner == nil ? "a sheet" : "beside the verse")
+                }
+            }
+        }
+    }
+
+    func test_heldWord_ofAVerseTooLongForThePanel_isInSight() throws {
+        // The verse scrolls under the colours, which stay; the held word was far below them.
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        let screenRight = scene.windows.map(\.safeAreaInsets.right).max() ?? 0
+        let count = 110
+        for (held, marked) in [(3, nil), (24, nil), (60, nil), (108, nil), (70, 2...90)] as [(Int, ClosedRange<Int>?)] {
+            try withReadingSettings(.mutedLila, fontSize: 24, family: .inter) { themes in
+                let row = Self.placeholderVerse(9, words: count, seed: 5)
+                let page = VerseWords(RedLetterText.runs(raw: row.body, plainFallback: row.plain, rtfCell: row.bodyIsRTF)).list
+                let marks = marked.map { WordHighlights.marking(Set($0), .blue, on: page, in: []) } ?? []
+                let words = try XCTUnwrap(MarkableVerse(row, wordings: marks, held: held))
+                let root = Color.clear
+                    .sheet(isPresented: .constant(true)) {
+                        HighlightSheet(reference: "Ester 8:9", current: nil, copyText: "x", words: words, onPick: { _ in }, onOpenCommentary: {})
+                    }
+                    .environment(themes)
+                    .environment(StudySession())
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(origin: .zero, size: CGSize(width: 382 + screenRight, height: 678))
+                window.rootViewController = UIHostingController(rootView: root)
+                window.isHidden = false
+                defer { close(window) }
+                spin(seconds: 2.5)
+                let shown = try panelWords(window)
+                XCTAssertEqual(shown.count, count, "every word is there")
+                XCTAssertEqual(shown.indices.filter { shown[$0].picked }, Array(marked ?? held...held), "its whole mark")
+                let place = shown[held].place
+                let sheet = try XCTUnwrap(window.rootViewController?.presentedViewController?.view)
+                let swatch = frame(of: try XCTUnwrap(button("Rosa", in: window)), in: window)
+                try saveSnapshot(window, named: "long-\(held)")
+                XCTAssertGreaterThan(place.minY, sheet.convert(sheet.bounds, to: window).minY + EspadaAdaptive.panelBar - 8, "word \(held): under the bar")
+                XCTAssertLessThan(place.maxY, swatch.minY + 4, "word \(held): over the colours")
+                XCTAssertLessThan(swatch.maxY, window.bounds.height, "the colours are on screen")
+                // Scrolled no farther than a finger can: the end of the verse stands on the colours.
+                func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                let scroll = try XCTUnwrap(all(sheet).compactMap { $0 as? UIScrollView }.first)
+                let end = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height
+                XCTAssertGreaterThan(end, 100, "the verse is too long for the panel")
+                XCTAssertLessThanOrEqual(scroll.contentOffset.y, end + 1, "word \(held): past the end")
+                XCTAssertGreaterThanOrEqual(scroll.contentOffset.y, -scroll.adjustedContentInset.top - 1, "word \(held): over the beginning")
+                if held < 30 { XCTAssertEqual(scroll.contentOffset.y, -scroll.adjustedContentInset.top, accuracy: 1, "in sight as it is: the choice stays there") }
+            }
+        }
+    }
+
+    func test_heldWord_onTheInnerDisplay_itsPanelShowsTheVerse_besideIt() throws {
+        // Under a verse at the head of a page it had room for three lines of five, the held word
+        // half behind the colours.
+        let screens = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.bounds.size }
+        guard let screen = screens.first(where: { max($0.width, $0.height) >= Self.innerDisplayOpen.width }) else {
+            throw XCTSkip("iOS keeps a popover to the screen: this one needs the inner display, or an iPad")
+        }
+        // Sideways and upright: the way the simulator is held.
+        let upright = screen.height > screen.width
+        let display = upright ? CGSize(width: Self.innerDisplayOpen.height, height: Self.innerDisplayOpen.width) : Self.innerDisplayOpen
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.mutedLila, fontSize: 22, family: .inter) { themes in
+                // In the list at each height: with a little too much room counted under it, the panel
+                // opened there, squeezed.
+                let list = [1, 2, 3, 4, 5, 9, 24].map { ("\(upright ? "upright" : "list")-\($0)", false, $0) }
+                for (what, book, verse) in (upright ? [] : [("left", true, 4), ("right", true, 9)]) + list {
+                    let screen = try hostVersesToMark(themes, inner: display, book: book, verses: 24, long: (verse - 1) % 5)
+                    let window = screen.window
+                    defer { close(window) }
+                    guard let finger = SyntheticFinger(window: window) else { throw XCTSkip("no touch synthesis on this system") }
+                    screen.session.selectVerse(verse)
+                    spin(seconds: 6) { button("senda", in: window) != nil }
+                    spin(seconds: 1.2)
+                    try hold(finger, word: "senda", in: window)
+                    try expectPicked(["senda"], in: window, what)
+                    try saveSnapshot(window, named: "inner-\(what)")
+                    let panel = try XCTUnwrap(window.rootViewController?.presentedViewController, what)
+                    XCTAssertEqual(panel.modalPresentationStyle, .popover, what)
+                    let place = panel.view.convert(panel.view.bounds, to: window)
+                    let text = frame(of: try XCTUnwrap(Self.accessibilityNodes(in: window).first { $0.accessibilityLabel?.hasPrefix("\(verse). ") == true }), in: window)
+                    func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                    let scroll = try XCTUnwrap(all(panel.view).compactMap { $0 as? UIScrollView }.first, what)
+                    let room = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+                    if book { XCTAssertEqual(text.midX > display.width / 2, what == "right", "\(what): on that page") }
+                    // The held word is in sight, clear of the colours.
+                    let word = try XCTUnwrap(try panelWords(window).first(where: \.picked)?.place, what)
+                    XCTAssertGreaterThan(word.minY, place.minY + EspadaAdaptive.panelBar, what)
+                    XCTAssertLessThan(word.maxY, frame(of: try XCTUnwrap(button("Rosa", in: window)), in: window).minY + 4, what)
+                    XCTAssertEqual(scroll.contentSize.height, room, accuracy: 1, "\(what): all of it shows")
+                    XCTAssertTrue(CGRect(origin: .zero, size: display).contains(place), "\(what): on the screen")
+                    if book { XCTAssertFalse(place.intersects(text), "\(what): and the verse stays in sight") }
+                }
             }
         }
     }
@@ -2476,6 +2807,53 @@ final class BookSpreadRenderTests: XCTestCase {
                 XCTAssertGreaterThan(scroll.contentSize.height, 100, "size \(fontSize): there is content to measure")
                 XCTAssertLessThanOrEqual(scroll.contentSize.height, room + 0.5, "size \(fontSize): it all shows without scrolling")
                 XCTAssertLessThan(room - scroll.contentSize.height, 12, "size \(fontSize): and no empty foot under it")
+            }
+        }
+    }
+
+    func test_highlightSheet_growsWithWhatTheColourGoesOn_nothingCutOff() throws {
+        // The verse's last line stood behind the colours.
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        let screenRight = scene.windows.map(\.safeAreaInsets.right).max() ?? 0
+        for (fontSize, held) in [(18.0, 3), (22, nil), (32, 3)] as [(Double, Int?)] {
+            try withReadingSettings(.pastelRose, fontSize: fontSize, family: .inter) { themes in
+                let words = try XCTUnwrap(MarkableVerse(Self.placeholderVerse(5, words: 14, seed: 3), wordings: [], held: held))
+                let root = Color.clear
+                    .sheet(isPresented: .constant(true)) {
+                        HighlightSheet(reference: "Mateo 23:5", current: nil, copyText: "x", words: words, onPick: { _ in }, onOpenCommentary: {})
+                    }
+                    .environment(themes)
+                    .environment(StudySession())
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(origin: .zero, size: CGSize(width: 382 + screenRight, height: 678))
+                window.rootViewController = UIHostingController(rootView: root)
+                window.isHidden = false
+                defer { close(window) }
+                spin(seconds: 2)
+                let presented = try XCTUnwrap(window.rootViewController?.presentedViewController, "the sheet is up")
+                func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                @MainActor func check(_ what: String) throws {
+                    let scroll = try XCTUnwrap(all(presented.view).compactMap { $0 as? UIScrollView }.first, "its content")
+                    let room = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+                    XCTAssertLessThanOrEqual(scroll.contentSize.height, room + 0.5, "\(what): it all shows without scrolling")
+                    XCTAssertLessThan(room - scroll.contentSize.height, 12, "\(what): and no empty foot under it")
+                }
+                try check("size \(fontSize), \(held == nil ? "verse" : "words")")
+                try saveSnapshot(window, named: "sheet-\(Int(fontSize))-first")
+                for next in held == nil ? ["Palabras", "Versículo", "Palabras"] : ["Versículo", "Palabras"] {
+                    spin(seconds: 4) { button(next, in: window) != nil }
+                    let pill = button(next, in: window)
+                    XCTAssertTrue(try XCTUnwrap(pill, next).accessibilityActivate())
+                    spin(seconds: 1.2)
+                    try check("size \(fontSize), then \(next)")
+                }
+                try saveSnapshot(window, named: "sheet-\(Int(fontSize))-last")
             }
         }
     }
@@ -2872,7 +3250,7 @@ private struct RootViewlessBible: View {
 /// they go through UIKit's hit-testing and gesture recognizers as a person's do (the way
 /// WebKit's test runner touches its pages). Nil where the system's private calls are missing.
 @MainActor
-private final class SyntheticFinger {
+final class SyntheticFinger {
     private typealias CreateHand = @convention(c) (CFAllocator?, UInt64, UInt32, UInt32, UInt32, UInt32, UInt32, Double, Double, Double, Double, Double, UInt8, UInt8, UInt32) -> UnsafeMutableRawPointer?
     private typealias CreateFinger = @convention(c) (CFAllocator?, UInt64, UInt32, UInt32, UInt32, Double, Double, Double, Double, Double, UInt8, UInt8, UInt32) -> UnsafeMutableRawPointer?
     private typealias Append = @convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer, UInt32) -> Void
@@ -2934,6 +3312,24 @@ private final class SyntheticFinger {
             Self.wait(0.016)
         }
         send(.up, at: CGPoint(x: start.x + offset.dx, y: start.y + offset.dy))
+        Self.wait(0.05)
+    }
+
+    /// Down at the first point, resting there, then from one to the next, lifted at the last.
+    func drag(through points: [CGPoint], resting: TimeInterval = 0.05, steps: Int = 12) {
+        guard var at = points.first else { return }
+        send(.down, at: at)
+        Self.wait(resting)
+        for next in points.dropFirst() {
+            let from = at
+            for step in 1...steps {
+                let done = CGFloat(step) / CGFloat(steps)
+                at = CGPoint(x: from.x + (next.x - from.x) * done, y: from.y + (next.y - from.y) * done)
+                send(.moved, at: at)
+                Self.wait(0.016)
+            }
+        }
+        send(.up, at: at)
         Self.wait(0.05)
     }
 

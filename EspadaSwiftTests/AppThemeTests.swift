@@ -85,12 +85,26 @@ final class AppThemeTests: XCTestCase {
     }
 
     private func contrast(_ one: [CGFloat], _ other: [CGFloat]) -> CGFloat {
-        func luminance(_ c: [CGFloat]) -> CGFloat {
-            let l = c.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
-            return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
-        }
-        let pair = [luminance(one), luminance(other)].sorted()
+        let pair = [xyz(one)[1], xyz(other)[1]].sorted()
         return (pair[1] + 0.05) / (pair[0] + 0.05)
+    }
+
+    /// How far apart two colours look, whatever their contrast (CIE76: 2 is just seen side by side).
+    private func distance(_ one: [CGFloat], _ other: [CGFloat]) -> CGFloat {
+        func lab(_ c: [CGFloat]) -> [CGFloat] {
+            let f = zip(xyz(c), [0.9505, 1, 1.089]).map { $0 / $1 }.map { $0 > 0.008856 ? cbrt($0) : 7.787 * $0 + 16 / 116 }
+            return [116 * f[1] - 16, 500 * (f[0] - f[1]), 200 * (f[1] - f[2])]
+        }
+        return zip(lab(one), lab(other)).map { ($0 - $1) * ($0 - $1) }.reduce(0, +).squareRoot()
+    }
+
+    private func xyz(_ color: [CGFloat]) -> [CGFloat] {
+        let l = color.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+        return [
+            0.4124 * l[0] + 0.3576 * l[1] + 0.1805 * l[2],
+            0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2],
+            0.0193 * l[0] + 0.1192 * l[1] + 0.9505 * l[2],
+        ]
     }
 
     func testAccentText_readsOnThePage_theCardAndTheSelection() {
@@ -164,6 +178,36 @@ final class AppThemeTests: XCTestCase {
                         ("Strong numbers", theme.accentInk, 4.5), ("verse number", theme.secondaryInkOnFill, 4.5),
                     ] as [(String, Color, CGFloat)] {
                         XCTAssertGreaterThanOrEqual(contrast(components(ink, over: wash, dark: dark), wash), least, "\(place): \(what)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testHighlightedWords_canBeRead_andSeen_onAnyVerse() {
+        // A word's colour lies on the page, on the verse open for study, or on a verse with a
+        // colour of its own, the same one included.
+        for theme in AppTheme.allCases {
+            let dark = theme.usesDarkChrome
+            for (name, page) in pages(theme) {
+                let verses = [("plain", page), ("selected", components(theme.selectionFill, over: page, dark: dark))]
+                    + HighlightColor.allCases.map { ($0.label, components($0.wash(on: theme), over: page, dark: dark)) }
+                for (verse, ground) in verses {
+                    for colour in HighlightColor.allCases {
+                        let wash = components(colour.wordWash(on: theme), over: ground, dark: dark)
+                        let edge = components(colour.wordEdge(on: theme), over: wash, dark: dark)
+                        let place = "\(theme.label), \(colour.label) on a \(verse) verse on the \(name)"
+                        for (what, ink, least) in [
+                            ("words", theme.primaryText, 7), ("red letters", theme.wordsOfChrist, 4.5), ("Strong numbers", theme.accentInk, 4.5),
+                        ] as [(String, Color, CGFloat)] {
+                            XCTAssertGreaterThanOrEqual(contrast(components(ink, over: wash, dark: dark), wash), least, "\(place): \(what)")
+                        }
+                        // By day a mark in the theme's own hue on the open verse has little else to show it.
+                        XCTAssertGreaterThanOrEqual(contrast(edge, ground), 1.9, "\(place): its edge")
+                        // At night that verse is a dark blue, and a blue word was all but the same.
+                        if dark, verse == "selected" {
+                            XCTAssertGreaterThan(distance(wash, ground), 25, "\(place): its colour")
+                        }
                     }
                 }
             }

@@ -43,6 +43,10 @@
 		<string>RobotoFlex-Regular.ttf</string>
 		<string>LibertinusSerif-Regular.ttf</string>
 	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UISupportsDocumentBrowser</key>

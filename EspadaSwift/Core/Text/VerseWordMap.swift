@@ -57,14 +57,15 @@ enum VerseWordMap {
         return out
     }
 
-    /// The words of a text as `VerseTokenizer` cuts them, with where each one stands.
-    static func words(in text: String) -> [(text: String, range: Range<Int>)] {
+    /// The words of a text as `VerseTokenizer` cuts them, with where each one stands. `numbers`:
+    /// also those a Bible writes in figures («144.000»), which open no word study.
+    static func words(in text: String, numbers: Bool = false) -> [(text: String, range: Range<Int>)] {
         var out: [(text: String, range: Range<Int>)] = []
         var i = text.startIndex
         var offset = 0
         while i < text.endIndex {
             let ch = text[i]
-            guard ch.isLetter || ch == "'" || ch == "’" || ch == "ʻ" else {
+            guard ch.isLetter || ch == "'" || ch == "’" || ch == "ʻ" || (numbers && ch.isNumber) else {
                 offset += ch.utf16.count
                 i = text.index(after: i)
                 continue
@@ -73,7 +74,8 @@ enum VerseWordMap {
             var j = i
             while j < text.endIndex {
                 let c = text[j]
-                guard c.isLetter || c.isNumber || c == "'" || c == "’" || c == "ʻ" || c == "-" else { break }
+                guard c.isLetter || c.isNumber || c == "'" || c == "’" || c == "ʻ" || c == "-"
+                        || (numbers && isInsideFigure(text, j)) else { break }
                 offset += c.utf16.count
                 j = text.index(after: j)
             }
@@ -81,6 +83,13 @@ enum VerseWordMap {
             i = j
         }
         return out
+    }
+
+    /// The point or comma of «144.000»: a figure on either side of it.
+    private static func isInsideFigure(_ text: String, _ i: String.Index) -> Bool {
+        guard text[i] == "." || text[i] == ",", i > text.startIndex else { return false }
+        let next = text.index(after: i)
+        return text[text.index(before: i)].isNumber && next < text.endIndex && text[next].isNumber
     }
 
     /// Longest run of equal words in the same order (not necessarily side by side).

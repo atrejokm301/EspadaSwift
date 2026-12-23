@@ -821,6 +821,41 @@ Open:
 
 ---
 
+## Reading aloud («Escuchar») — 2026-12-23, build 6
+
+Reads the chapter aloud in Spanish, Greek and Hebrew from the chosen verse on, and single words in Léxico.
+Tried first in the visuals beta (its builds 2 to 8), like the word highlights below.
+
+- **Three voices, one player.** «Rodrigo» (ZONOS3-Mini, Zyphra) runs on the device: Spanish and Greek, a 1.1 GB download from a fixed
+  revision, each file checked by its SHA-256. ElevenLabs v4 and Gemini 3.8 TTS are online (also Hebrew), with the reader's own key in the
+  Keychain. Hebrew with Rodrigo chosen goes to an online voice that has a key: ZONOS3-Mini garbles it.
+- **Voices picked by ear (2026-12-23):** offline = Rodrigo (Supertonic 3, in the first betas, sounded robotic and is gone, with Microsoft's
+  ONNX Runtime and its usage reports), ElevenLabs Spanish = Manuel (`SYJGdd62L3imfzgTqyem`), Gemini = Gacrux with a Latin American Spanish style.
+- **The offline engine** is Zyphra's C++ and ggml, processor only (iOS stops graphics work with the screen locked), behind the four calls of
+  `EspadaVoz/Zonos/zonos_voice.h`. `fetch-runtime.sh` builds it in some 20 s from two fixed commits; no CMake, no Rust. The i8mm
+  instructions gained nothing, so one build serves the M1 iPad too. It takes 1.7 GB while it reads, and is let go when the reading stops.
+- **Short texts:** alone, one or two words run on into words that are not there. They are read with the model's pause mark and a sentence
+  after, and cut at the pause (`ZonosText.beforePause`), as Zyphra's server does. Only `backbone-ptq-edit.gguf` knows the mark.
+- **Two threads that sleep while they wait** (`poll = 0`): 8 times faster than speech on an M5 Pro. A simulator is far slower (small cores).
+  On the iPhone Duo (59 verses): made in 13 % of the time they last, 26 % at the slowest, and the phone reported no heat. It goes on
+  with the screen locked.
+- **Online verses are heard as they arrive** (`speech(for:language:part:)`): Gemini with `stream: true` (first sound in 0.4–1 s, against 3–7 s
+  for the whole verse); ElevenLabs through `/text-to-dialogue/stream` (pcm_32000), or the whole mp3 as before if that is refused. A verse cut
+  short is neither kept nor taken for whole. The parts share one `Resampler`, or they would click where they meet.
+- **`EspadaVoz/`** is a local package: text preparation (`SpokenText`: Greek to one accent, Hebrew without chant marks,
+  יהוה read «Adonai»), the engines, the download, the 400 MB cache of paid audio and the player (`ReadAloud`).
+  The engine is not in git: `EspadaVoz/fetch-runtime.sh` builds it, and the build scripts run that first.
+  **Run it once before opening the project in Xcode.**
+- **In the app:** `Core/Voice/VoiceReader.swift` (which voice, following the page, the lock screen),
+  `Features/Voice/` (the button, the panel, the speaker of a word). The button is in the title bar, or in the book's rail.
+- **Rules:** verse by verse (the offline model was taught pieces of at most 30 s); two verses ahead at most, since the
+  online voices charge; the page follows the reading until the reader marks another verse; verses heard stay out of
+  Recientes; the next chapter only if asked for. An interlinear is read in one language (`SpokenVerseText`).
+- `UIBackgroundModes: audio` keeps it reading with the phone locked. The sound stays open between verses and chapters:
+  closed, iOS would suspend the app before the next one is made.
+- Tests: `VoiceReaderTests`, and the package's own (`cd EspadaVoz && xcodebuild test -scheme EspadaVoz …`), where
+  `TEST_RUNNER_VOZ_MODEL=<folder>` runs the real ZONOS3-Mini. The engine is built for iOS alone: use a simulator.
+
 ## Known issues / gotchas
 
 1. Free provisioning TTL ~7 days.  
@@ -831,6 +866,100 @@ Open:
 6. Mac DMG is **aarch64 only** — not Intel.  
 7. Agent cannot work if Mac lid closes (sleep).  
 8. GitHub MCP cannot always create repos (403); use keychain `git credential-osxkeychain` + curl API when needed.
+
+**The panel:**
+
+- **Glass**, like the three pickers (`espadaGlassPanel`, `espadaGlassChoice`); notes on it are written in `AppTheme.inkOnGlass`.
+- **Speed** (`SpeedDial`): a ruler that slides under a needle, 0.25× to 2× in twentieths, each step felt; the pill puts it back to 1×.
+  `AVAudioUnitTimePitch` keeps the voice's pitch and the change is heard at once. Only a finger chooses: the ruler also moves when it
+  is laid out. While it is touched the panel cannot be dismissed, because on the closed Duo a panel opened from the side bar also
+  closes with a swipe towards that bar.
+- **It opens every time** (`steadyPopover`). Two ways of losing it, both reproduced: asked for within the 0.8 s iOS takes to put the
+  last one away (SwiftUI then writes `false` over the new `true`), and unfolding with it open (the new button's request is refused, yet
+  `onAppear` runs, so it passed for open). The modifier looks at whether the panel is in a window, and asks again. The other popovers
+  of the app use the plain `.popover` and may lose a quick tap the same way.
+  Test: `VoicePanelOpensTests`, by hand on a closed simulated Duo (`TEST_RUNNER_ESPADA_PANEL_TAPS=1`).
+
+---
+
+## Highlighting some words of a verse — 2026-12-23, build 6
+
+In Juan 3:16, a colour on «unigénito» alone. A hold on a verse opens its panel as before; the panel now asks
+what the colour goes on, «Versículo» or «Palabras».
+
+- **«Palabras»** shows the verse's words: a tap takes one or leaves it, a finger sliding along the lines takes those it passes, and a
+  colour goes on what is picked. (A slide leaves words only where it sets out over two that are picked, so one that goes on from the
+  held word adds to it.) What is picked has a line round it and no fill: colour is what is marked. A hold on a word of the verse open
+  for study opens the panel with that word picked, or the whole mark it is part of. (Only that verse knows which word is under the
+  finger: the page's own gestures were left alone.)
+- **The slide's recogniser** (`WordSlide`) measures from where the finger landed. A pan's own `translation` leaves out its first 10 pt:
+  it is (0, 0) when a slow finger's pan is asked to begin, so a slow slide was taken for a tap, or set out from the next word.
+- **Apart from the verses' colours:** `espada.wordHighlights`. `espada.highlights` is as it was, and a verse can have both.
+- **A mark follows its words** (`WordHighlights`). Each go of the marker is a record of its own (`Wording`): the words, with the verse
+  as it was worded where they were marked, never a place in a text. Every other Bible finds those words among its own. Which words a
+  record has never changes afterwards, only their colours. So a change made in another Bible is made in that same record, and words
+  with no colour yet become a new one, together with the stroke of their colour they are now part of («la» beside a pink «casa» is as
+  much «la casa» as if both had been marked at once). With one record for the whole verse, «yo soy» lost its colour in the other Bibles
+  when the word beside it got one. A word that loses its colour stays noted, empty, as long as the rest of its phrase has one: small
+  words (`SmallWords`, Spanish and English) show in another Bible only if all of the phrase is there or a word of it that says
+  something, and that must not change because one of them was taken away.
+  (A small word marked first and the word after it later are two marks: where a Bible has only the small one, it shows alone.)
+- **How the words are paired** (`pairs`): the same for two texts whatever is marked and from whichever side, so a change goes back by
+  the way the mark came. Accents, capitals and Hebrew points aside: in order, as many as can be, a small word for half of one, and
+  side by side where there is a choice («la casa», not the «la» before); then what stands elsewhere in the sentence, if it is there
+  once in both. Measured against the Strong numbers of 4 400 verses, RVR1960 → LBLA: 99.8 % of the words that say something on the
+  same word, 0.1 % on another; 95.9 % of small words; 0.04 ms a mark. 29 000 real phrases changed in a second Bible and looked at in a
+  third: none changed anything else. How long a word is does not tell a small one: «fe» and «ley» were lost, «para» wandered.
+- **A word that a Strong number cuts in two** («Bet H1008 -el», 7 verses of RV2017+) is one word with two pieces (`VerseWords`): words
+  are counted in the verse without its numbers, and their letters found again among them.
+- **Drawn behind the letters** (`StudyWordsLayer`, `WordMark`), not as an attribute of the text: no line moves. Its colours
+  (`HighlightColor.wordWash`, `wordEdge`) are checked on every page, theme and verse colour by `AppThemeTests`.
+- **The panel** opens as tall as what it holds. (Offered `.medium` too, it opened at that and cut a long verse's last line.) A
+  verse longer than the panel is scrolled only as far as the held word needs (`heldOffset`), so the choice over it stays in sight;
+  `scrollTo(id:)` misses a view placed by `.offset`, and `scrollTo(y:)` goes past the end if it is not held back. The colours stand
+  in a `safeAreaBar`, with no fill of their own. It closes when the chapter changes under it: a voice reading aloud goes on by itself,
+  and the colour would have gone on the next chapter's verse.
+- **On the Duo's inner display** the panel opens to the side of the verse, both ways the phone is held (`panelPlace`): over the facing
+  page of the book, from the verse's middle in the list. Under or over the verse iOS squeezed it, the words under the colours.
+- **Léxico opened «el» for «unigénito» and «Hijo»** (G3588 G3439, G3588 G5207) in a Bible with Strong numbers. The tap found the right
+  number, then the interlinear added the Greek word and left its own list, the article first, in `strongHits`, whose first entry is
+  what `LexiconView` follows. The word's own numbers now stand and the interlinear only adds the original word to them
+  (`TappedWordNumberTests`, a tap all the way through). And where a word has no number of its own, `preferringContentWords` puts the
+  article and the object marker last while the index that ranks the codes is not open yet. A word that only borrows the number of the
+  word before it («para» after «unigénito G3439», `VerseToken.numberIsGuessed`) gives way to the interlinear: its own numbers are
+  right 87–97 % of the time, borrowed ones 1–76 %.
+- **The very word that was tapped** (`StrongResolve`, `ModuleStore.resolveStrongs`): «para» in Juan 3:16 opened εἰς, and every «de» of a
+  verse opened the word beside the first one.
+  - The interlinear is lined up word for word with the verse (`StrongResolve.tapped`, by the same `pairs` as the marks), so the third
+    «de» is the third. For that `parseInterlinearTokens` keeps all its Spanish: what it sets in grey («→ para ἵνα que», the Spanish's
+    own help words, by the way the arrow points: `before`, `after`) and the words it gives no number to (`strongs` empty). A word that
+    has none there is asked for in the next module. The verse's section titles are left out (`StudySession.ownWords`).
+  - The verse's words are taken at the tap and passed on: a voice reading aloud can be on the next verse by the time they are needed.
+    A change of verse or of lexicon reads the panes again for the word studied (`reloadStudiedWord`). It waits for a tap that is being
+    looked up, leaves the panes to one made since, and the next tap stops it: it went on with that one's word, by the word alone, and
+    opened another one like it. So `reloadLexicon` looks a word up by itself only if it was typed, not tapped (`studiedToken`). A search
+    in the dictionary stops it too, and then reads Léxico's entry itself if that is still missing.
+  - The voice going on (`followReading`) leaves the panes of the word alone: at every verse they showed a spinner, and a long entry
+    went back to its top. They are only filled again after `handleMemoryPressure` emptied them. It has a task of its own
+    (`readingTask`), so that it does not stop one that brings another Bible, dictionary or lexicon.
+  - `StudySession(defaults:)`: a test that taps words gives the session settings of its own. The last word tapped was on every screen
+    drawn by a later test, and two of those failed for it.
+  - The grammar codes of RVR1960+ and LBLA+ («en <tvm>P</tvm> <num>G1519</num>») were read as the Spanish word of the number, and
+    «para» was found in that «P». They are left out now, with the `<sup>` some copies put round every tag and the numbers from H9000
+    (a Hebrew prefix's or ending's), and a second number right after the first goes to the same word.
+  - A small word (`SmallWords`) was found at the beginning of a longer one («de» in «dejó»): it has to be the whole word.
+  - Measured with the numbers of the text itself. RVR1960 without numbers and the interlinear, which has the same Spanish: of 3 551 taps
+    the tagged twin has no answer for, 81.7 % opened the right entry, now all of them. Other Bibles read as if they had no numbers
+    improve less, because their words are others: small words of LBLA 55 → 78 % right, RV2017 76 → 80 %, RV1909 84 → 91 %; of the
+    other words 3.5 % open a wrong entry, before 6 to 10 %. RV60a (17 737 words of 778 verses, among all 304 Bibles of a real library):
+    of the 3 067 words the twin leaves that have a number there, 33 % opened the right entry and 41 % none, now all of them.
+  - Left as it is: a word with no number in the interlinear is asked for in the next module by the word alone, and in about 2 % of the
+    taps that is another one's. Stopping there would also lose the words only RVR1960+ has a number for («y», «te», «le»). In TOTHTim+
+    a word after a prefix opens nothing: text stands between the prefix's number and its own.
+- **Not in the Mac app** (Espada3.7), which colours whole verses only.
+- Tests: `WordHighlightsTests` (four of them with random verses and choices), `StudyWordBoxTests`, `TappedWordNumberTests`, and `test_heldWord_…`,
+  `test_heldVerse_…` and `test_highlightSheet_…` in `BookSpreadRenderTests`, with real touches. `test_heldWord_onTheInnerDisplay…`
+  needs an unfolded simulated Duo and is skipped on a folded one; it tests the way the simulator is held (upright and sideways).
 
 ---
 

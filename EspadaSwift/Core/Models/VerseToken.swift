@@ -14,6 +14,9 @@ struct VerseToken: Identifiable, Hashable, Sendable {
     let text: String
     /// Linked Strong's codes for this Spanish word (from interlinear markup).
     let strongCodes: [String]
+    /// None stands after the word: it has that of the word before it, which often is not its own
+    /// («para» has the first number of «unigénito G3439, para que G2443»).
+    let numberIsGuessed: Bool
     let isWordsOfChrist: Bool
     let isInterlinearSpanish: Bool
     /// For a Strong number: the Spanish word of the verse it stands for.
@@ -26,6 +29,7 @@ struct VerseToken: Identifiable, Hashable, Sendable {
         kind: TokenKind,
         text: String,
         strongCodes: [String] = [],
+        numberIsGuessed: Bool = false,
         gloss: String? = nil,
         isWordsOfChrist: Bool = false,
         isInterlinearSpanish: Bool = false,
@@ -36,6 +40,7 @@ struct VerseToken: Identifiable, Hashable, Sendable {
         self.kind = kind
         self.text = text
         self.strongCodes = strongCodes
+        self.numberIsGuessed = numberIsGuessed
         self.gloss = gloss
         self.isWordsOfChrist = isWordsOfChrist
         self.isInterlinearSpanish = isInterlinearSpanish

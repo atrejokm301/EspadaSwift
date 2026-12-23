@@ -59,6 +59,9 @@ mkdir -p "$OUT"
 rm -rf "$OUT/Build" "$ARCHIVE" "$EXPORT"
 : > "$LOG"
 
+# The voice's engine is too big for git: built once from two fixed commits.
+"$ROOT/EspadaVoz/fetch-runtime.sh"
+
 echo "==> Regenerating project (xcodegen)"
 xcodegen generate
 

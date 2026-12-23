@@ -166,9 +166,13 @@ enum TaggedTwin {
     /// article G3588 and the Hebrew object marker H853 go last, kept when they are all there is.
     /// Own tags are stored in Greek/Hebrew order, so «Dios» (G3588 G2316) would open «el».
     static func primaryFirst(_ codes: [String]) -> [String] {
-        let secondary: (String) -> Bool = { $0 == "G3588" || $0 == "H853" }
-        guard !codes.allSatisfy(secondary) else { return codes }
-        return codes.filter { !secondary($0) } + codes.filter(secondary)
+        primaryFirst(codes) { $0 }
+    }
+
+    /// The same for whatever carries a code.
+    static func primaryFirst<Item>(_ items: [Item], code: (Item) -> String) -> [Item] {
+        func isSecondary(_ item: Item) -> Bool { ["G3588", "H853"].contains(code(item)) }
+        return items.filter { !isSecondary($0) } + items.filter(isSecondary)
     }
 
     /// Index pairs (a, b) of one longest common subsequence, in order (`modules.rs` `lcs_pairs`).

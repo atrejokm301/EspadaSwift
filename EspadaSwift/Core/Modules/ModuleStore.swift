@@ -723,12 +723,14 @@ final class ModuleStore {
     /// Resolve Spanish (or Strong) word → Strong’s + original script via interlinear modules.
     /// Runs SQLite + parse on the caller’s queue (use `resolveStrongsAsync` from UI).
     /// Strong codes reverse-lookup Spanish + Hebrew/Greek in the current verse.
+    /// `reading`: the verse's own words, and which of them was tapped.
     func resolveStrongs(
         bookNumber: Int,
         chapter: Int,
         verse: Int,
         word: String,
         wordIndex: Int?,
+        reading: (words: [String], index: Int)? = nil,
         interlinearModules: [ModuleInfo]
     ) throws -> ResolveStrongsResult {
         let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -758,6 +760,8 @@ final class ModuleStore {
         var lastNote = ""
         var lastPath = ""
         var lastTitle = ""
+        /// What an interlinear has for it in grey: the answer if no map has it as a word by itself.
+        var added: ResolveStrongsResult?
 
         for mod in ranked {
             let title = mod.displayName.isEmpty ? mod.filename : mod.displayName
@@ -808,10 +812,12 @@ final class ModuleStore {
                 storeInterlinearTokens(tokens, path: path, book: bookNumber, chapter: chapter, verse: verse)
             }
 
+            // That very word where the map can tell, and not another one like it.
+            let tapped = reading.flatMap { StrongResolve.tapped(trimmed, at: $0.index, of: $0.words, in: tokens) }
             let result = StrongResolve.resolveFromTokens(
                 word: trimmed,
                 wordIndex: wordIndex,
-                tokens: tokens,
+                tokens: tapped.map { [$0] } ?? tokens,
                 interlinearPath: path,
                 interlinearTitle: title,
                 wordProbes: probes
@@ -835,10 +841,18 @@ final class ModuleStore {
             } else if !result.hits.isEmpty {
                 return result
             }
+            if added == nil, tapped == nil, !isStrongQuery {
+                let grey = StrongResolve.resolveFromTokens(
+                    word: trimmed, wordIndex: nil, tokens: StrongResolve.adding(trimmed, in: tokens),
+                    interlinearPath: path, interlinearTitle: title
+                )
+                if !grey.hits.isEmpty { added = grey }
+            }
             lastNote = result.note
             lastPath = path
             lastTitle = title
         }
+        if let added { return added }
 
         if isStrongQuery, let direct = StrongResolve.resolveDirectStrong(trimmed) {
             var d = direct
@@ -866,6 +880,7 @@ final class ModuleStore {
         verse: Int,
         word: String,
         wordIndex: Int?,
+        reading: (words: [String], index: Int)? = nil,
         interlinearModules: [ModuleInfo]
     ) async throws -> ResolveStrongsResult {
         try await onIOQueue {
@@ -875,6 +890,7 @@ final class ModuleStore {
                 verse: verse,
                 word: word,
                 wordIndex: wordIndex,
+                reading: reading,
                 interlinearModules: interlinearModules
             )
         }

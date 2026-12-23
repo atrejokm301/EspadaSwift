@@ -19,9 +19,11 @@ struct StudyWords {
 
 extension View {
     /// Lays the taps of `words` over this text; nil leaves it as it is. `onHold` is what a hold
-    /// on any of the words does (the verse's own long press, which the words lie over).
-    func studyWords(_ words: StudyWords?, onHold: (() -> Void)? = nil) -> some View {
-        modifier(StudyWordsLayer(words: words, onHold: onHold))
+    /// on any of the words does (the verse's own long press, which the words lie over), told where
+    /// in the text the word stands. `marks`: its words with a colour of their own, open for study
+    /// or not.
+    func studyWords(_ words: StudyWords?, marks: MarkedWords? = nil, onHold: ((Range<Int>) -> Void)? = nil) -> some View {
+        modifier(StudyWordsLayer(words: words, marks: marks, onHold: onHold))
     }
 }
 
@@ -30,11 +32,19 @@ struct StudyWordsLayer: ViewModifier {
     @Environment(ThemeManager.self) private var themes
 
     let words: StudyWords?
-    let onHold: (() -> Void)?
+    let marks: MarkedWords?
+    let onHold: ((Range<Int>) -> Void)?
 
     func body(content: Content) -> some View {
         content
             .backgroundPreferenceValue(Text.LayoutKey.self) { layouts in
+                if let marks {
+                    GeometryReader { proxy in
+                        ForEach(marks.pills(in: layouts, proxy: proxy)) { WordMark(pill: $0) }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
                 if let words {
                     GeometryReader { proxy in
                         ForEach(StudyWordBox.boxes(of: words, in: layouts, proxy: proxy)) { box in
@@ -57,14 +67,14 @@ struct StudyWordsLayer: ViewModifier {
     }
 
     /// The word being studied, and each Strong number, on a pill of its own: a tint of the accent
-    /// was all but the color of the selected verse under it.
+    /// was all but the color of the selected verse under it. A marked word keeps its colour in it.
     @ViewBuilder
     private func pill(_ box: StudyWordBox) -> some View {
         let studied = session.isStudied(box.token)
         if studied || box.token.kind == .strong {
             let rect = box.ring.insetBy(dx: 0, dy: box.token.kind == .strong ? -1 : 0.5)
             Capsule(style: .continuous)
-                .fill(themes.theme.card)
+                .fill(marks?.color(at: box.place.range) != nil && box.token.kind != .strong ? .clear : themes.theme.card)
                 .overlay {
                     if studied { Capsule(style: .continuous).strokeBorder(themes.theme.accentInk, lineWidth: 1.5) }
                 }
@@ -83,8 +93,9 @@ struct StudyWordsLayer: ViewModifier {
         } label: {
             Color.clear.contentShape(Rectangle())
         }
-        .buttonStyle(StudyWordPress(tint: themes.theme.accent.opacity(0.22), onHold: onHold))
+        .buttonStyle(StudyWordPress(tint: themes.theme.accent.opacity(0.22), onHold: onHold.map { hold in { hold(box.place.range) } }))
         .accessibilityLabel(box.token.text)
+        .accessibilityValue(marks?.color(at: box.place.range)?.spokenMark ?? "")
         // The second half of a word cut at the end of a line is the same word.
         .accessibilityHidden(box.part > 0)
         .frame(width: box.area.width, height: box.area.height)
@@ -126,8 +137,12 @@ private struct StudyWordPress: PrimitiveButtonStyle {
 /// Where one word stands on the page.
 struct StudyWordBox: Identifiable {
     let token: VerseToken
+    /// Which of the tokens it is, and where it stands in the text.
+    let place: VerseWordMap.Place
     /// 0, or 1 and up for the rest of a word broken over lines.
     let part: Int
+    /// The line it stands on, from 0.
+    let line: Int
     /// The word itself.
     let rect: CGRect
     /// The word with what is set against it (a comma, «¿», a footnote's letter), and room around
@@ -151,6 +166,13 @@ struct StudyWordBox: Identifiable {
             let token = words.tokens[place.token]
             return token.isTappableWord || token.kind == .strong
         }
+        return boxes(at: places, of: words, in: layouts, proxy: proxy)
+    }
+
+    /// The same for words whose places are known, in reading order.
+    static func boxes(
+        at places: [VerseWordMap.Place], of words: StudyWords, in layouts: Text.LayoutKey.Value, proxy: GeometryProxy
+    ) -> [StudyWordBox] {
         guard !places.isEmpty, let anchored = layouts.first else { return [] }
         let origin = proxy[anchored.origin]
         let layout = anchored.layout
@@ -223,7 +245,9 @@ struct StudyWordBox: Identifiable {
                 let ring = CGRect(x: ringLeft, y: item.rect.minY, width: ringRight - ringLeft, height: item.rect.height)
                 out.append(StudyWordBox(
                     token: words.tokens[places[item.place].token],
+                    place: places[item.place],
                     part: parts[item.place],
+                    line: n,
                     rect: item.rect.offsetBy(dx: origin.x, dy: origin.y),
                     ring: ring.offsetBy(dx: origin.x, dy: origin.y),
                     area: area.offsetBy(dx: origin.x, dy: origin.y)
