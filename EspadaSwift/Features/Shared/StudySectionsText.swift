@@ -21,7 +21,7 @@ struct StudySectionsText: View {
                         if !section.title.isEmpty {
                             Text(section.title.uppercased())
                                 .font(.caption2.weight(.bold))
-                                .foregroundStyle(themes.theme.accent)
+                                .foregroundStyle(themes.theme.accentInk)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .accessibilityAddTraits(.isHeader)
                         }

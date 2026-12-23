@@ -14,6 +14,7 @@ struct PassagePickerView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(ThemeManager.self) private var themes
 
     @State private var stage: Stage = .books
@@ -45,20 +46,29 @@ struct PassagePickerView: View {
     }
 
     private var phoneBookColumns: [GridItem] {
-        [GridItem(.adaptive(minimum: 68, maximum: 88), spacing: 8)]
+        [GridItem(.adaptive(minimum: bookCircle), spacing: 8)]
     }
 
     private var chapterColumns: [GridItem] {
-        if useSplitLayout {
-            return [GridItem(.adaptive(minimum: 56, maximum: 72), spacing: 10)]
-        }
-        return [GridItem(.adaptive(minimum: 48, maximum: 64), spacing: 8)]
+        [GridItem(.adaptive(minimum: chapterCircle), spacing: useSplitLayout ? 10 : 8)]
     }
+
+    /// An abbreviation or a chapter's number fits a circle, so that is what they are: as wide
+    /// as their grid column they were ovals. They grow with the reader's text size, while four
+    /// still stand side by side in the narrowest panel, and never shrink below a finger.
+    /// (Six side by side in the panel on the Duo's inner display: a whole Testament shows.)
+    private var bookCircle: CGFloat { Self.circle(48, scale: typeScale) }
+    private var chapterCircle: CGFloat { Self.circle(useSplitLayout ? 54 : 46, scale: typeScale) }
+    static func circle(_ base: CGFloat, scale: CGFloat) -> CGFloat { min(max(44, base * scale), widestCircle) }
+    static let widestCircle: CGFloat = 74
+    /// The largest text size its labels take: two lines of it fill the widest circle.
+    static let largestType = DynamicTypeSize.accessibility2
+    @FocusState private var isSearching: Bool
+    @ScaledMetric(relativeTo: .subheadline) private var typeScale: CGFloat = 1
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                themes.theme.background.ignoresSafeArea()
+            Group {
                 if useSplitLayout {
                     splitLayout
                 } else {
@@ -68,9 +78,8 @@ struct PassagePickerView: View {
             .navigationTitle(navTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
-            .espadaThemedScreen()
+            .espadaGlassPanel(height: EspadaAdaptive.passageSheetHeight)
         }
-        .espadaFrostedSheet()
         .espadaSheetChrome(wide: useSplitLayout)
         .onAppear {
             // Match YouVersion: open on the testament + book you're already reading
@@ -84,11 +93,7 @@ struct PassagePickerView: View {
 
     private var navTitle: String {
         if useSplitLayout { return "Ir a pasaje" }
-        if stage == .chapters {
-            return BibleBooks.book(number: focusBook)?.abbreviation
-                ?? BibleBooks.name(for: focusBook)
-        }
-        return "Libro"
+        return stage == .chapters ? "Capítulo" : "Libro"
     }
 
     @ToolbarContentBuilder
@@ -97,7 +102,7 @@ struct PassagePickerView: View {
             if useSplitLayout {
                 Button("Cerrar") { dismiss() }
                     .fontWeight(.medium)
-                    .foregroundStyle(themes.theme.accent)
+                    .foregroundStyle(themes.theme.accentInkOnGlass)
             } else {
                 Button(stage == .chapters ? "Libros" : "Cerrar") {
                     if stage == .chapters {
@@ -111,13 +116,7 @@ struct PassagePickerView: View {
                     }
                 }
                 .fontWeight(.medium)
-                .foregroundStyle(themes.theme.accent)
-            }
-        }
-        if useSplitLayout {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Listo") { dismiss() }
-                    .fontWeight(.semibold)
+                .foregroundStyle(themes.theme.accentInkOnGlass)
             }
         }
     }
@@ -134,11 +133,11 @@ struct PassagePickerView: View {
     }
 
     private func scrollToFocus(_ proxy: ScrollViewProxy, animated: Bool) {
-        let target = focusBook
-        // If search hides the book, don't jump
-        guard booksForSegment.contains(where: { $0.number == target }) else { return }
+        let shown = booksForSegment.contains { $0.number == focusBook }
+        // The other Testament starts at its first book; if search hides the book, don't jump
+        guard let target = shown ? focusBook : (search.isEmpty ? booksForSegment.first?.number : nil) else { return }
         if animated {
-            withAnimation(.easeOut(duration: 0.22)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                 proxy.scrollTo(target, anchor: .center)
             }
         } else {
@@ -152,7 +151,6 @@ struct PassagePickerView: View {
         HStack(spacing: 0) {
             booksColumnPad
                 .frame(minWidth: 260, idealWidth: 300, maxWidth: 340)
-                .background(themes.theme.background)
 
             Rectangle()
                 .fill(themes.theme.hairline)
@@ -161,32 +159,33 @@ struct PassagePickerView: View {
 
             chaptersColumn
                 .frame(maxWidth: .infinity)
-                .background(themes.theme.background)
         }
     }
 
     private var booksColumnPad: some View {
         VStack(spacing: 0) {
-            testamentPicker
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
-
-            searchField
-                .padding(.horizontal, 16)
-                .padding(.bottom, 10)
+            HStack(spacing: 8) {
+                testamentPicker
+                searchField
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(booksForSegment) { book in
-                            bookRowPad(book)
-                                .id(book.number)
+                    GlassEffectContainer(spacing: 0) {
+                        LazyVStack(spacing: 6) {
+                            ForEach(booksForSegment) { book in
+                                bookRowPad(book)
+                                    .id(book.number)
+                            }
                         }
                     }
                     .padding(.horizontal, 12)
                     .padding(.bottom, 24)
                 }
+                .overlay { if booksForSegment.isEmpty { noBook } }
                 .onAppear { scrollToFocus(proxy, animated: false) }
                 .onChange(of: scrollToken) { _, _ in
                     scrollToFocus(proxy, animated: true)
@@ -198,9 +197,7 @@ struct PassagePickerView: View {
                     }
                     scheduleScrollToFocus()
                 }
-                .onChange(of: search) { _, _ in
-                    scheduleScrollToFocus()
-                }
+                .onChange(of: search) { _, _ in searchChanged() }
             }
         }
     }
@@ -224,9 +221,10 @@ struct PassagePickerView: View {
                 Spacer(minLength: 8)
                 Text(BibleBooks.book(number: bookNum)?.abbreviation ?? "")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(Color.white)
+                    .fitsFixedCircle()
+                    .foregroundStyle(themes.theme.onAccent)
                     .frame(width: 44, height: 44)
-                    .background(themes.theme.accent, in: Circle())
+                    .background(themes.theme.accentFill, in: Circle())
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
@@ -234,9 +232,11 @@ struct PassagePickerView: View {
             Rectangle().fill(themes.theme.hairline).frame(height: 1)
 
             ScrollView {
-                LazyVGrid(columns: chapterColumns, spacing: 10) {
-                    ForEach(chapters, id: \.self) { ch in
-                        chapterCell(book: bookNum, chapter: ch)
+                GlassEffectContainer(spacing: 0) {
+                    LazyVGrid(columns: chapterColumns, spacing: 10) {
+                        ForEach(chapters, id: \.self) { ch in
+                            chapterCell(book: bookNum, chapter: ch)
+                        }
                     }
                 }
                 .padding(20)
@@ -257,39 +257,39 @@ struct PassagePickerView: View {
 
     private var booksStagePhone: some View {
         VStack(spacing: 0) {
-            testamentPicker
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-                .padding(.bottom, 8)
-
-            searchField
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
+            // One row, so the books have the rest.
+            HStack(spacing: 8) {
+                testamentPicker
+                searchField
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVGrid(columns: phoneBookColumns, spacing: 8) {
-                        ForEach(booksForSegment) { book in
-                            bookTilePhone(book)
-                                .id(book.number)
+                    GlassEffectContainer(spacing: 0) {
+                        LazyVGrid(columns: phoneBookColumns, spacing: 8) {
+                            ForEach(booksForSegment) { book in
+                                bookTilePhone(book)
+                                    .id(book.number)
+                            }
                         }
                     }
                     .padding(.horizontal, 12)
-                    .padding(.bottom, 20)
+                    .padding(.bottom, 12)
                 }
+                .overlay { if booksForSegment.isEmpty { noBook } }
                 .onAppear { scrollToFocus(proxy, animated: false) }
                 .onChange(of: scrollToken) { _, _ in
                     scrollToFocus(proxy, animated: true)
                 }
                 .onChange(of: testament) { _, _ in
-                    if !booksForSegment.contains(where: { $0.number == focusBook }) {
-                        pendingBook = booksForSegment.first?.number
-                    }
+                    // Only the book being read is marked: the other Testament has none.
+                    if !booksForSegment.contains(where: { $0.number == focusBook }) { pendingBook = nil }
                     scheduleScrollToFocus()
                 }
-                .onChange(of: search) { _, _ in
-                    scheduleScrollToFocus()
-                }
+                .onChange(of: search) { _, _ in searchChanged() }
             }
         }
     }
@@ -305,9 +305,10 @@ struct PassagePickerView: View {
             HStack(spacing: 10) {
                 Text(abbr)
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(Color.white)
+                    .fitsFixedCircle()
+                    .foregroundStyle(themes.theme.onAccent)
                     .frame(width: 36, height: 36)
-                    .background(themes.theme.accent, in: Circle())
+                    .background(themes.theme.accentFill, in: Circle())
                 VStack(alignment: .leading, spacing: 1) {
                     Text(fullName)
                         .font(.subheadline.weight(.semibold))
@@ -324,11 +325,14 @@ struct PassagePickerView: View {
             .padding(.vertical, 10)
 
             Rectangle().fill(themes.theme.hairline).frame(height: 1)
+                .ignoresSafeArea(edges: .horizontal)
 
             ScrollView {
-                LazyVGrid(columns: chapterColumns, spacing: 8) {
-                    ForEach(chapters, id: \.self) { ch in
-                        chapterCell(book: bookNum, chapter: ch)
+                GlassEffectContainer(spacing: 0) {
+                    LazyVGrid(columns: chapterColumns, spacing: 8) {
+                        ForEach(chapters, id: \.self) { ch in
+                            chapterCell(book: bookNum, chapter: ch)
+                        }
                     }
                 }
                 .padding(12)
@@ -338,35 +342,43 @@ struct PassagePickerView: View {
 
     // MARK: - Pieces
 
+    /// Two circles, as the books under them.
     private var testamentPicker: some View {
-        Picker("Testamento", selection: $testament) {
-            Text("A.T.").tag(Testament.ot)
-            Text("N.T.").tag(Testament.nt)
+        HStack(spacing: 8) {
+            ForEach(Testament.allCases, id: \.self) { part in
+                let selected = part == testament
+                Button {
+                    testament = part
+                } label: {
+                    Text(part == .ot ? "A.T." : "N.T.")
+                        .font(.subheadline.weight(.semibold))
+                        .fitsFixedCircle()
+                        .foregroundStyle(selected ? themes.theme.onAccent : themes.theme.primaryText)
+                        .padding(.horizontal, 6)
+                        .frame(width: 44, height: 44)
+                        .espadaGlassChoice(Circle(), selected: selected)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(part == .ot ? "Antiguo Testamento" : "Nuevo Testamento")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
         }
-        .pickerStyle(.segmented)
+    }
+
+    /// As the versions panel says it, in the theme's colours: the system's own, made for glass,
+    /// do not show once there is paper under them.
+    private var noBook: some View {
+        ContentUnavailableView(
+            "Sin coincidencias",
+            systemImage: "books.vertical",
+            description: Text("Pruebe otro término de búsqueda.")
+        )
+        .foregroundStyle(themes.theme.primaryText, themes.theme.secondaryText)
     }
 
     private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.subheadline)
-                .foregroundStyle(themes.theme.secondaryText)
-            TextField(useSplitLayout ? "Buscar libro…" : "Buscar…", text: $search)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .foregroundStyle(themes.theme.primaryText)
-                .font(.subheadline)
-            if !search.isEmpty {
-                Button { search = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(themes.theme.secondaryText)
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, useSplitLayout ? 10 : 8)
-        .background(themes.theme.card, in: Capsule())
-        .overlay(Capsule().strokeBorder(themes.theme.hairline, lineWidth: 1))
+        PanelSearchField(text: $search, prompt: "Buscar libro…", glass: true, focus: $isSearching)
     }
 
     private func bookTilePhone(_ book: BibleBook) -> some View {
@@ -374,39 +386,37 @@ struct PassagePickerView: View {
         let isFocused = book.number == focusBook
 
         return Button {
+            // Nothing to choose there: a page with a lone «1».
+            guard book.chapters > 1 else {
+                onSelect(book.number, 1)
+                dismiss()
+                return
+            }
             pendingBook = book.number
             search = ""
+            // The keyboard stayed up over the chapters.
+            isSearching = false
             withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
                 stage = .chapters
             }
         } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: 0) {
                 Text(shortAbbr(book))
                     .font(.subheadline.weight(.bold))
-                    .foregroundStyle(isFocused ? Color.white : themes.theme.primaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    .foregroundStyle(isFocused ? themes.theme.onAccent : themes.theme.primaryText)
                 if isCurrent {
                     Text("\(selectedChapter)")
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(isFocused ? Color.white.opacity(0.9) : themes.theme.accent)
+                        .foregroundStyle(isFocused ? themes.theme.onAccent : themes.theme.accentInkOnGlass)
                 }
             }
-            .frame(maxWidth: .infinity)
-            .frame(minHeight: 52)
-            .padding(.vertical, 6)
-            .padding(.horizontal, 4)
-            .background {
-                Capsule(style: .continuous)
-                    .fill(isFocused ? themes.theme.accent : themes.theme.card)
-            }
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        isCurrent && !isFocused ? themes.theme.accent.opacity(0.5) : themes.theme.hairline,
-                        lineWidth: isCurrent ? 1.5 : 1
-                    )
-            )
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .dynamicTypeSize(...Self.largestType)
+            .padding(.horizontal, 6)
+            .frame(width: bookCircle, height: bookCircle)
+            .espadaGlassChoice(Circle(), selected: isFocused)
+            .overlay(Circle().strokeBorder(themes.theme.accent.opacity(isCurrent && !isFocused ? 0.5 : 0), lineWidth: 1.5))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -419,6 +429,7 @@ struct PassagePickerView: View {
         let isFocused = book.number == focusBook
 
         return Button {
+            isSearching = false
             withAnimation(.easeInOut(duration: 0.18)) {
                 pendingBook = book.number
             }
@@ -426,11 +437,12 @@ struct PassagePickerView: View {
             HStack(spacing: 12) {
                 Text(book.abbreviation)
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(isFocused ? Color.white : themes.theme.accent)
+                    .fitsFixedCircle()
+                    .foregroundStyle(isFocused ? themes.theme.onAccent : themes.theme.accentInkOnGlass)
                     .frame(width: 40, height: 40)
                     .background(
                         Circle()
-                            .fill(isFocused ? themes.theme.accent : themes.theme.accent.opacity(0.14))
+                            .fill(isFocused ? themes.theme.accentFill : themes.theme.accent.opacity(0.14))
                     )
 
                 Text(book.name)
@@ -443,7 +455,7 @@ struct PassagePickerView: View {
                 if isCurrent {
                     Text("Cap. \(selectedChapter)")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(themes.theme.accent)
+                        .foregroundStyle(themes.theme.accentInkOnGlass)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(themes.theme.accent.opacity(0.14), in: Capsule())
@@ -451,17 +463,8 @@ struct PassagePickerView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(themes.theme.card)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        isFocused ? themes.theme.accent.opacity(0.55) : themes.theme.hairline,
-                        lineWidth: isFocused ? 1.5 : 1
-                    )
-            )
+            .espadaGlassChoice(Capsule(style: .continuous))
+            .overlay(Capsule(style: .continuous).strokeBorder(themes.theme.accent.opacity(isFocused ? 0.55 : 0), lineWidth: 1.5))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -475,25 +478,11 @@ struct PassagePickerView: View {
             onSelect(book, chapter)
             dismiss()
         } label: {
-            Text("\(chapter)")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(selected ? Color.white : themes.theme.primaryText)
-                .frame(maxWidth: .infinity, minHeight: useSplitLayout ? 52 : 44)
-                .background {
-                    Capsule(style: .continuous)
-                        .fill(selected ? themes.theme.accent : themes.theme.card)
-                }
-                .overlay(
-                    Capsule(style: .continuous)
-                        .strokeBorder(
-                            selected ? Color.clear : themes.theme.hairline,
-                            lineWidth: 1
-                        )
-                )
-                .contentShape(Rectangle())
+            NumberCircle(number: chapter, selected: selected, diameter: chapterCircle)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Capítulo \(chapter)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func shortAbbr(_ book: BibleBook) -> String {
@@ -503,11 +492,30 @@ struct PassagePickerView: View {
     }
 
     private func filterBooks(_ books: [BibleBook]) -> [BibleBook] {
-        let q = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = Self.searchKey(search)
         guard !q.isEmpty else { return books }
-        return books.filter {
-            $0.name.localizedCaseInsensitiveContains(q)
-                || $0.abbreviation.localizedCaseInsensitiveContains(q)
+        return books.filter { Self.searchKeys(of: $0).contains { $0.hasPrefix(q) } }
+    }
+
+    /// As a book is typed: «exodo» finds Éxodo; «1juan», «juan» and «jn» 1 Juan. From the
+    /// beginning of a word: «sal» is Salmos, not Tesalonicenses.
+    private static func searchKeys(of book: BibleBook) -> [String] {
+        let words = book.name.split(separator: " ")
+        let short = searchKey(book.abbreviation)
+        return words.indices.map { searchKey(words[$0...].joined()) } + [short, String(short.drop(while: \.isNumber))]
+    }
+
+    private static func searchKey(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "es"))
+            .filter { !$0.isWhitespace }
+    }
+
+    /// A book that is only in the other Testament takes the panel there: «sal» typed while
+    /// reading Lucas left it empty.
+    private func searchChanged() {
+        if booksForSegment.isEmpty, !filterBooks(testament == .ot ? nt : ot).isEmpty {
+            testament = testament == .ot ? .nt : .ot
         }
+        scheduleScrollToFocus()
     }
 }

@@ -16,6 +16,8 @@ struct VerseToken: Identifiable, Hashable, Sendable {
     let strongCodes: [String]
     let isWordsOfChrist: Bool
     let isInterlinearSpanish: Bool
+    /// For a Strong number: the Spanish word of the verse it stands for.
+    let gloss: String?
     /// Set when the token belongs to one of the verse's section titles (which one, in stored
     /// order); nil for the verse's own text. See `BibleTitles`.
     let titleIndex: Int?
@@ -24,6 +26,7 @@ struct VerseToken: Identifiable, Hashable, Sendable {
         kind: TokenKind,
         text: String,
         strongCodes: [String] = [],
+        gloss: String? = nil,
         isWordsOfChrist: Bool = false,
         isInterlinearSpanish: Bool = false,
         titleIndex: Int? = nil,
@@ -33,6 +36,7 @@ struct VerseToken: Identifiable, Hashable, Sendable {
         self.kind = kind
         self.text = text
         self.strongCodes = strongCodes
+        self.gloss = gloss
         self.isWordsOfChrist = isWordsOfChrist
         self.isInterlinearSpanish = isInterlinearSpanish
         self.titleIndex = titleIndex

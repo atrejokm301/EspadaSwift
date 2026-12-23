@@ -637,6 +637,96 @@ final class StudyTabsLayoutTests: XCTestCase {
         }
     }
 
+    func test_searching_putsTheKeyboardAway() throws {
+        // «Buscar» left it up beside the index column: on the open Duo it covered the definition
+        // just looked up. (The keyboard's own key always closed it.)
+        try keepingSettings {
+            for room in Self.rooms where room.name == "full" || room.name == "split" {
+                for (tab, query) in [(StudyTab.lexicon, "G26"), (.dictionary, "Segundo lugar")] {
+                    let hosted = try host(tab, room: room)
+                    defer { close(hosted.window) }
+                    let what = "\(tab), \(room.name)"
+                    hosted.window.makeKeyAndVisible()
+                    func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                    let field = try XCTUnwrap(all(hosted.window).compactMap { $0 as? UITextField }.first, what)
+                    XCTAssertTrue(field.becomeFirstResponder(), what)
+                    spin(seconds: 0.5)
+                    field.insertText(query)
+                    spin(seconds: 0.5)
+                    XCTAssertTrue(field.isFirstResponder, "\(what): still typing")
+                    XCTAssertTrue(try XCTUnwrap(element(labelled: "Buscar", in: hosted.window), what).accessibilityActivate())
+                    spin(seconds: 3) { !field.isFirstResponder }
+                    XCTAssertFalse(field.isFirstResponder, "\(what): the keyboard is still up")
+                }
+            }
+        }
+    }
+
+    func test_lexiconVerses_openUnderTheirButton_whereThereIsRoom() throws {
+        // On the inner display they came up from the foot of the screen, far from what opens them.
+        // An invented interlinear, so that the index of numbers has something to say. The index
+        // the app keeps is put back afterwards.
+        let index = StrongIndex.defaultURL()
+        let files = ["", "-wal", "-shm"].map { URL(fileURLWithPath: index.path + $0) }
+        let aside = tempDir.appendingPathComponent("index", isDirectory: true)
+        try FileManager.default.createDirectory(at: aside, withIntermediateDirectories: true)
+        for file in files where FileManager.default.fileExists(atPath: file.path) {
+            try FileManager.default.moveItem(at: file, to: aside.appendingPathComponent(file.lastPathComponent))
+        }
+        defer {
+            for file in files {
+                try? FileManager.default.removeItem(at: file)
+                try? FileManager.default.moveItem(at: aside.appendingPathComponent(file.lastPathComponent), to: file)
+            }
+        }
+        for room in Self.rooms where ["full", "phone"].contains(room.name) {
+            let store = ModuleStore()
+            let module = store.modulesDirectory.appendingPathComponent("Prueba interlineal \(UUID().uuidString).bbli")
+            defer { try? FileManager.default.removeItem(at: module) }
+            try DatabaseQueue(path: module.path).write { db in
+                try db.execute(sql: "CREATE TABLE Details (Title TEXT, Abbreviation TEXT, Version INT, Strong INT)")
+                try db.execute(sql: "INSERT INTO Details VALUES ('Interlineal de prueba', 'PRB+', 1, 1)")
+                try db.execute(sql: "CREATE TABLE Bible (Book INT, Chapter INT, Verse INT, Scripture TEXT)")
+                for verse in 1...12 {
+                    try db.execute(sql: "INSERT INTO Bible VALUES (1, 1, ?, '<num>H430</num> <blu>prueba</blu>')", arguments: [verse])
+                }
+            }
+            var found = false
+            Task {
+                await store.rescan()
+                found = true
+            }
+            spin(seconds: 10) { found }
+            let session = StudySession()
+            session.store = store
+            session.selectedWord = "prueba"
+            session.strongCode = "H430"
+            let hosted = try host(LexiconView(), room: room, theme: .mutedLila, session: session, store: store)
+            defer { close(hosted.window) }
+            session.lexiconEntry = DictEntry(topic: "H430", plain: Self.placeholder(words: 40, seed: 3), html: "")
+            // (So small an index is ready within one frame, too fast for the screen to be told of
+            // each step; a real one takes seconds.)
+            spin(seconds: 8) { if case .ready = store.strongIndexState { true } else { false } }
+            session.reloadConcordance(from: store)
+            spin(seconds: 8) { element(labelled: "Aparece en 12 versículos", in: hosted.window) != nil }
+            spin(seconds: 0.6)
+            try saveSnapshot(hosted.window, named: "lexicon-verses-\(room.name)-before")
+            let button = try XCTUnwrap(element(labelled: "Aparece en 12 versículos", in: hosted.window), "\(room.name): \(store.strongIndexState), \(session.concordanceTotal)")
+            let place = frame(of: button, in: hosted.window)
+            XCTAssertTrue(button.accessibilityActivate())
+            spin(seconds: 4) { hosted.window.rootViewController?.presentedViewController != nil }
+            spin(seconds: 0.8)
+            try saveSnapshot(hosted.window, named: "lexicon-verses-\(room.name)")
+            let panel = try XCTUnwrap(hosted.window.rootViewController?.presentedViewController, room.name)
+            let beside = room.sizeClass == .regular
+            XCTAssertEqual(panel.modalPresentationStyle == .popover, beside, "\(room.name): beside its button where there is room, a sheet elsewhere")
+            guard beside else { continue }
+            let anchor = try XCTUnwrap(panel.popoverPresentationController)
+            let points = try XCTUnwrap(anchor.sourceView).convert(anchor.sourceRect, to: hosted.window)
+            XCTAssertTrue(points.insetBy(dx: -8, dy: -8).contains(CGPoint(x: place.midX, y: place.midY)), "\(room.name): at its button, \(points) and \(place)")
+        }
+    }
+
     private func pillFrame(_ tab: StudyTab, in window: UIWindow) throws -> CGRect {
         let pill = try XCTUnwrap(element(where: { $0.hasPrefix(tab.pillTitle + ":") }, in: window), "\(tab.title): no module pill")
         return frame(of: pill, in: window)

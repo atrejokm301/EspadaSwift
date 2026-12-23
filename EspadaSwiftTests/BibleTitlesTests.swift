@@ -267,6 +267,14 @@ final class BibleTitlesTests: XCTestCase {
         XCTAssertEqual(tokens.titleTokens(7), [])
     }
 
+    func test_heading_keepsItsStops_whereverItsNumbersStand() {
+        // The stop went with the number before it: «dijo» for «dijo:».
+        XCTAssertEqual(ESwordText.headingPlain("dijo <num>H559</num>: luz"), "dijo: luz")
+        XCTAssertEqual(ESwordText.headingPlain("dijo <sup><num>H559</num></sup>: luz"), "dijo: luz")
+        XCTAssertEqual(ESwordText.headingPlain("dijo <sup><num>H559</num></sup> <sup><num>H3068</num></sup>:"), "dijo:")
+        XCTAssertEqual(ESwordText.headingPlain("¿Quién <num>G5101</num> (<num>G1</num>)?"), "¿Quién?")
+    }
+
     // MARK: - Review fixes (2026-11-19)
 
     /// A module's own text may contain the very characters used as title marks: they are
@@ -303,8 +311,10 @@ final class BibleTitlesTests: XCTestCase {
         let row = rows([raw])[0]
         XCTAssertEqual(row.headings.map(\.plain), ["La creación"])
         XCTAssertTrue(row.bodyIsRTF)
-        XCTAssertEqual(row.plain, "En el principio 1 creó Dios.", "the raised number stays apart from the word")
-        XCTAssertEqual(ESwordText.readingRuns(from: row.body, rtfCell: row.bodyIsRTF).map(\.text).joined(), row.plain)
+        XCTAssertEqual(row.plain, "En el principio creó Dios.", "quoted, the verse has its words only")
+        let drawn = ESwordText.readingRuns(from: row.body, rtfCell: row.bodyIsRTF)
+        XCTAssertEqual(drawn.filter { $0.kind == .text }.map(\.text).joined(), "En el principio creó Dios.")
+        XCTAssertEqual(drawn.filter { $0.kind == .note }.map(\.text), ["1"], "drawn, the raised number is a mark on its word")
         let study = VerseTokenizer.tokenize(rawScripture: row.markedRaw ?? "", verse: 1, titleMarks: true)
         XCTAssertFalse(study.map(\.text).joined().contains("\\"))
         XCTAssertFalse(study.verseBody.contains { $0.text == "super" }, "no control word becomes a word")

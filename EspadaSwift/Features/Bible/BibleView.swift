@@ -7,11 +7,13 @@ struct BibleView: View {
     @Environment(ChromeScrollController.self) private var chrome
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.espadaWideWindow) private var wideWindow
+    @Environment(\.espadaSidewaysWindow) private var sidewaysWindow
 
-    @State private var showPassagePicker = false
     @State private var showThemePicker = false
     @State private var showCrossReferences = false
     @State private var highlightVerse: Int?
+    /// The verse held on the iPhone Duo's inner display: its panel opens beside it.
+    @State private var heldVerse: HeldVerse?
     /// Study mode: tappable words + Strong chips (needed for dict/lex sync).
     /// Off = denser reading; on = word study.
     @State private var studyMode = true
@@ -47,20 +49,17 @@ struct BibleView: View {
             // the verse text scrolling underneath (same idea as nav + tab dock).
             Group {
                 if session.isLoadingChapter {
-                    ProgressView("Cargando capítulo…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    onOnePage(ProgressView("Cargando capítulo…"))
                 } else if let err = session.chapterError, session.chapterVerses.isEmpty {
-                    EmptyStateView(
+                    onOnePage(EmptyStateView(
                         systemImage: "book.closed",
                         title: "Biblia",
                         message: err
-                    )
+                    ))
                     // Nothing here can bring hidden bars back: show them.
                     .onAppear { chrome.show() }
                 } else if bookLayoutActive {
-                    BookSpreadView(state: bookState, studyMode: studyMode) { verse in
-                        highlightVerse = verse
-                    }
+                    BookSpreadView(state: bookState, studyMode: studyMode, onHighlight: openVersePanel)
                 } else {
                     verseList
                 }
@@ -75,7 +74,14 @@ struct BibleView: View {
                     height: proxy.size.height + insets.top + insets.bottom
                 )
             } action: { size in
+                if size != contentSize { bookState.windowResizes() }
                 contentSize = size
+            }
+            // The book's pages, under the text: here, not in the spread, which is taken down
+            // while a chapter loads. And not on the group itself, where each of its branches has
+            // its own background: the pages were built anew twice on every chapter.
+            .background {
+                if bookLayoutActive { BookPagesLayer(state: bookState) }
             }
             // The book spread: its tools stand in a column at the left, clear of the pages.
             .safeAreaInset(edge: .leading, spacing: 0) {
@@ -84,9 +90,15 @@ struct BibleView: View {
                         .transition(.move(edge: .leading).combined(with: .opacity))
                 }
             }
-            .safeAreaInset(edge: .top, spacing: 0) {
+            .safeAreaBar(edge: .top, spacing: 0) {
                 topChrome
             }
+            // Nothing is typed into the book: a keyboard raised in a panel over it (the search
+            // of the Bible list) must not push the pages up behind the panel. The frame lets
+            // them fit in what the keyboard leaves while that is measured: the tools are taller,
+            // and the lot was centred over it, 42 pt up.
+            .frame(minHeight: 0, maxHeight: .infinity)
+            .ignoresSafeArea(bookLayoutActive ? .keyboard : [], edges: .bottom)
             .animation(.easeInOut(duration: 0.22), value: chrome.isHidden)
             .animation(.easeInOut(duration: 0.18), value: session.contextBannerText)
             .espadaThemedScreen()
@@ -122,9 +134,6 @@ struct BibleView: View {
                     }
                 }
             }
-            .onChange(of: showPassagePicker) { _, open in
-                if open { chrome.show() }
-            }
             .onChange(of: showThemePicker) { _, open in
                 if open { chrome.show() }
             }
@@ -144,7 +153,7 @@ struct BibleView: View {
                 }
             }
             .onChange(of: chapterIdentity) { _, _ in
-                bookState.listTopVerse = nil
+                bookState.placeList(at: nil)
             }
             .onAppear {
                 chrome.keepsTabBarVisible = bookLayoutActive
@@ -159,33 +168,51 @@ struct BibleView: View {
                 get: { highlightVerse.map { IdentifiedVerse(id: $0) } },
                 set: { highlightVerse = $0?.id }
             )) { item in
-                let reference = BibleBooks.reference(book: session.book, chapter: session.chapter, verse: item.id)
-                HighlightSheet(
-                    reference: reference,
-                    current: session.highlightColor(for: item.id),
-                    copyText: VerseCopyText.make(
-                        // As the reader shows it (no Strong codes, the red letters' text).
-                        text: session.chapterVerses.first(where: { $0.verse == item.id }).map { row in
-                            RedLetterText.runs(raw: row.body, plainFallback: row.plain, rtfCell: row.bodyIsRTF)
-                                .map(\.text).joined()
-                        },
-                        reference: reference,
-                        bible: store.modules.first(where: { $0.path == session.activeBiblePath })?.displayName
-                    ),
-                    onPick: { color in
-                        session.setHighlight(color, verse: item.id)
-                    },
-                    onOpenCommentary: {
-                        session.selectVerse(item.id)
-                        session.focusedTab = .commentary
-                        session.focusToken = UUID()
-                    }
-                )
+                versePanel(item.id)
+            }
+            .coordinateSpace(.named(HeldVerse.space))
+            .popover(item: $heldVerse, attachmentAnchor: .rect(.rect(heldVerse?.frame ?? .zero)), arrowEdge: nil) { held in
+                versePanel(held.id)
+                    .presentationCompactAdaptation(.sheet)
+            }
+            // The phone turned or unfolded: the verse stands somewhere else now.
+            .onChange(of: [wideWindow, sidewaysWindow]) { _, _ in
+                if EspadaAdaptive.opensBeside(wideWindow: wideWindow) { heldVerse = nil }
             }
             .task(id: "\(session.activeBiblePath ?? "")-\(session.book)-\(session.chapter)") {
                 await session.reloadChapter()
             }
         }
+    }
+
+    /// A hold on a verse: its panel opens beside it where there is room, else as a sheet.
+    private func openVersePanel(_ held: HeldVerse) {
+        if EspadaAdaptive.opensBeside(wideWindow: wideWindow) { heldVerse = held } else { highlightVerse = held.id }
+    }
+
+    /// What a held verse can have done to it: a highlight, its copy, its commentary.
+    private func versePanel(_ verse: Int) -> some View {
+        let reference = BibleBooks.reference(book: session.book, chapter: session.chapter, verse: verse)
+        return HighlightSheet(
+            reference: reference,
+            current: session.highlightColor(for: verse),
+            copyText: VerseCopyText.make(
+                // As the reader shows it (no Strong codes, the red letters' text).
+                text: session.chapterVerses.first(where: { $0.verse == verse }).map { row in
+                    ESwordText.spoken(RedLetterText.runs(raw: row.body, plainFallback: row.plain, rtfCell: row.bodyIsRTF))
+                },
+                reference: reference,
+                bible: store.modules.first(where: { $0.path == session.activeBiblePath })?.displayName
+            ),
+            onPick: { color in
+                session.setHighlight(color, verse: verse)
+            },
+            onOpenCommentary: {
+                session.selectVerse(verse)
+                session.focusedTab = .commentary
+                session.focusToken = UUID()
+            }
+        )
     }
 
     /// Under system frosted nav: floating glass pills (Kavsoft / Fitness+ style).
@@ -208,48 +235,26 @@ struct BibleView: View {
 
     /// Floating capsules — plain HStack so taps work (no ScrollView steal).
     private var controlBar: some View {
-        HStack(spacing: 8) {
-            Button {
+        // The tools stand a little closer where the passage needs the room («Sal | 119 | v150»
+        // on the Duo closed).
+        let gap = Spacer(minLength: 6).frame(maxWidth: 8)
+        return HStack(spacing: 0) {
+            PassageControl(axis: .horizontal) {
                 chrome.show()
-                showPassagePicker = true
-            } label: {
-                HStack(spacing: 4) {
-                    Text(locationPillTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.bold))
-                }
-                .foregroundStyle(themes.theme.background)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(Capsule(style: .continuous).fill(themes.theme.primaryText))
-                .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Elegir libro y capítulo")
             .layoutPriority(1)
-            .popover(isPresented: $showPassagePicker, arrowEdge: .top) {
-                PassagePickerView(
-                    selectedBook: session.book,
-                    selectedChapter: session.chapter
-                ) { book, chapter in
-                    session.goTo(book: book, chapter: chapter, verse: 1)
-                }
-                .espadaPassagePopoverFrame(wide: usePadChrome)
-                .presentationCompactAdaptation(.sheet)
-            }
+            gap
 
             RecentVersesMenu {
                 chrome.show()
             }
+            gap
 
             CrossReferenceMenuButton(isPresented: $showCrossReferences) {
                 chrome.show()
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 12)
 
             if bookLayoutAvailable {
                 glassIconPill(
@@ -259,6 +264,7 @@ struct BibleView: View {
                 ) {
                     bookLayoutEnabled.toggle()
                 }
+                gap
             }
 
             glassIconPill(
@@ -269,10 +275,12 @@ struct BibleView: View {
                 studyMode.toggle()
                 if studyMode { session.ensureTokensForSelectedVerse() }
             }
+            gap
 
             glassIconPill(systemName: "chevron.left", label: "Capítulo anterior") {
                 session.previousChapter()
             }
+            gap
 
             glassIconPill(systemName: "chevron.right", label: "Capítulo siguiente") {
                 session.nextChapter()
@@ -282,13 +290,12 @@ struct BibleView: View {
         .padding(.vertical, 6)
     }
 
-    private var locationPillTitle: String {
-        let name = BibleBooks.name(for: session.book)
-        if !usePadChrome, name.count > 14 {
-            let abbr = BibleBooks.book(number: session.book)?.abbreviation ?? name
-            return "\(abbr) \(session.chapter)"
+    /// A message in the chapter's place: on the open book's right page, not across its fold.
+    private func onOnePage(_ message: some View) -> some View {
+        HStack(spacing: 0) {
+            if bookLayoutActive { Color.clear }
+            message.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        return "\(name) \(session.chapter)"
     }
 
     private func glassIconPill(
@@ -307,14 +314,13 @@ struct BibleView: View {
                     ForEach(session.chapterVerses) { row in
                         // Section titles sit above their verse, outside its selection box;
                         // the scroll anchor covers both, so a jump to the verse shows them.
-                        VerseBlockView(row: row, studyMode: studyMode) { verse in
-                            highlightVerse = verse
-                        }
-                        .id(row.verse)
+                        VerseBlockView(row: row, studyMode: studyMode, onHighlight: openVersePanel)
+                            .id(row.verse)
                     }
                 }
                 // Lets the list report its top verse, so the book spread opens there.
                 .scrollTargetLayout()
+                .background { EnclosingScrollView { bookState.list = $0 } }
                 .espadaReadingMargins(fontSize: themes.bodyFontSize)
                 .espadaTrackScrollForChrome(chrome)
             }
@@ -327,16 +333,33 @@ struct BibleView: View {
             ) { decision in
                 commitChapterSwipe(decision)
             }
-            .id(chapterIdentity)
+            // (Inside the chapter's identity as a precaution: outside it, the tests saw no difference.)
             .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.3) { verses in
-                bookState.listTopVerse = verses.min()
+                bookState.listShows(verses)
             }
-            .onAppear {
+            .id(chapterIdentity)
+            // The phone folded or turned: the lines are longer or shorter now, and the list kept
+            // its offset in points (Salmo 119 went from verse 143 to 172). Back to the same verse,
+            // once the window has its size: it passes through others on the way.
+            .task(id: contentSize) {
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled, let verse = bookState.placeAfterResize(),
+                      verse != session.chapterVerses.first?.verse else { return }
+                proxy.scrollTo(verse, anchor: .top)
+            }
+            // A list just built stands at the chapter's beginning.
+            .onFirstAppear {
                 // Back from the book spread: open the list where the book was. Read a beat
                 // later, once the book has handed over (SwiftUI does not order the two).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                     if let verse = bookState.takeListHandoff(chapter: session.lastPresentedChapterKey) {
                         proxy.scrollTo(verse, anchor: .top)
+                        bookState.placeList(at: verse)
+                    } else if session.verse > 1 {
+                        // As the app opens, or after «Cargando capítulo…» has stood in its place
+                        // (a verse of Recientes): at the verse that the passage button names.
+                        proxy.scrollTo(session.verse, anchor: .center)
+                        bookState.placeList(at: session.verse)
                     }
                 }
             }
@@ -347,14 +370,19 @@ struct BibleView: View {
                 }
             }
             .onChange(of: session.verse) { _, v in
-                scrollToVerse(proxy, verse: v, animated: true)
+                // A held verse stays under the finger, where its panel points at it.
+                if heldVerse?.id != v { scrollToVerse(proxy, verse: v, animated: true) }
+            }
+            .onChange(of: session.placeAsked) { _, _ in
+                scrollToVerse(proxy, verse: session.verse, animated: true)
             }
             // After version switch (or any chapter reload), land on the same verse.
             .onChange(of: session.activeBiblePath) { _, _ in
                 scrollToVerse(proxy, verse: session.verse, animated: true, delay: 0.12)
             }
-            .onChange(of: session.chapterVerses.count) { _, count in
-                guard count > 0 else { return }
+            // (By its key: another chapter can be as long, and be asked for at the same verse.)
+            .onChange(of: session.lastPresentedChapterKey) { _, _ in
+                guard !session.chapterVerses.isEmpty else { return }
                 scrollToVerse(proxy, verse: session.verse, animated: false, delay: 0.05)
             }
             .onChange(of: session.isLoadingChapter) { _, loading in
@@ -409,11 +437,15 @@ struct BibleView: View {
         anchor: UnitPoint = .center
     ) {
         let work = {
-            if animated {
-                withAnimation(.easeOut(duration: 0.22)) {
+            // It glides to a verse on screen. To one farther off it goes at once: over lines not
+            // laid out yet a glide lost its way (the list stayed where it was, or stopped short of
+            // the chapter's beginning or past it), and a flick still under way took it along.
+            if animated, bookState.listIsNear(verse) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                     proxy.scrollTo(verse, anchor: anchor)
                 }
             } else {
+                bookState.list?.stopScrollingAndZooming()
                 proxy.scrollTo(verse, anchor: anchor)
             }
         }
@@ -425,8 +457,52 @@ struct BibleView: View {
     }
 }
 
+/// Hands over the scroll view it stands in: SwiftUI has no way to stop a flick.
+private struct EnclosingScrollView: UIViewRepresentable {
+    let found: (UIScrollView) -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.found = found
+        probe.isUserInteractionEnabled = false
+        probe.isAccessibilityElement = false
+        return probe
+    }
+
+    func updateUIView(_ probe: Probe, context: Context) {}
+
+    final class Probe: UIView {
+        var found: ((UIScrollView) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            var around = superview
+            while let view = around, !(view is UIScrollView) { around = view.superview }
+            if let scroll = around as? UIScrollView { found?(scroll) }
+        }
+    }
+}
+
 private struct IdentifiedVerse: Identifiable {
     let id: Int
+}
+
+/// A verse held under a finger, and where it stands in the reader (`HeldVerse.space`).
+struct HeldVerse: Identifiable {
+    let id: Int
+    let frame: CGRect
+
+    static let space = "espada.reader"
+
+    /// The part of a verse the reader shows: one longer than the page, or cut between two of
+    /// them, goes on past the edges.
+    static func visibleFrame(_ verse: GeometryProxy) -> CGRect {
+        let frame = verse.frame(in: .named(space))
+        guard let reader = verse.bounds(of: .named(space)) else { return frame }
+        let shown = frame.intersection(reader.offsetBy(dx: frame.minX, dy: frame.minY))
+        return shown.isNull ? frame : shown
+    }
 }
 
 /// One verse as the reader draws it: the section titles above it, the verse, and a title
@@ -437,11 +513,19 @@ struct VerseBlockView: View {
 
     let row: VerseRow
     let studyMode: Bool
-    /// Long-press: the verse is selected, then this opens the highlight sheet for it.
-    let onHighlight: (Int) -> Void
+    /// The book's hidden copy, laid out only to be measured. It looks at no selection: selecting
+    /// a verse moves none of its lines, so there is nothing to measure again.
+    var measuring = false
+    /// Long-press: this opens the verse's panel, then the verse is selected (in that order, so
+    /// the list knows not to move a verse its panel points at).
+    let onHighlight: (HeldVerse) -> Void
+    /// Set by a hold until this drawing of the verse has said where it stands (a verse cut between
+    /// two pages is drawn on both).
+    @State private var isHeld = false
 
     var body: some View {
-        let studied = studyMode && row.verse == session.verse
+        let selected = !measuring && row.verse == session.verse
+        let studied = studyMode && selected
         VStack(alignment: .leading, spacing: 0) {
             if !row.headings.isEmpty {
                 VerseHeadingsView(
@@ -454,18 +538,27 @@ struct VerseBlockView: View {
             }
             VerseRowView(
                 row: row,
-                isSelected: row.verse == session.verse,
-                highlight: session.highlightColor(for: row.verse),
+                isSelected: selected,
+                highlight: measuring ? nil : session.highlightColor(for: row.verse),
                 tokens: studied ? session.selectedVerseTokens.verseBody : nil,
-                studyMode: studied,
+                studyMode: studyMode,
                 onSelect: {
                     session.selectVerse(row.verse)
                 },
-                onHighlight: {
-                    session.selectVerse(row.verse)
-                    onHighlight(row.verse)
-                }
+                onHighlight: { isHeld = true }
             )
+            .background {
+                // Asked once, on a hold: nothing measures the verses while they scroll.
+                if isHeld {
+                    GeometryReader { proxy in
+                        Color.clear.onAppear {
+                            isHeld = false
+                            onHighlight(HeldVerse(id: row.verse, frame: HeldVerse.visibleFrame(proxy)))
+                            session.selectVerse(row.verse)
+                        }
+                    }
+                }
+            }
             if !row.trailing.isEmpty {
                 // A title the last verse carries for the next chapter.
                 VerseHeadingsView(
@@ -481,12 +574,12 @@ struct VerseBlockView: View {
 }
 
 struct VerseRowView: View {
-    @Environment(StudySession.self) private var session
     @Environment(ThemeManager.self) private var themes
 
     let row: VerseRow
     let isSelected: Bool
     let highlight: HighlightColor?
+    /// The verse's words while it is the one open for study; nil otherwise.
     let tokens: [VerseToken]?
     let studyMode: Bool
     let onSelect: () -> Void
@@ -495,33 +588,35 @@ struct VerseRowView: View {
     private let corner: CGFloat = 18
     /// Space above the first line and below the last, inside the selection box.
     static let verticalPadding: CGFloat = 5
+    /// How long a finger rests on a verse for its highlight and copy sheet.
+    static let holdTime: Double = 0.35
 
     var body: some View {
         // One version only: never stack a second Bible (e.g. RV1960) under the active text.
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Group {
-                if studyMode, let tokens, !tokens.isEmpty {
-                    TokenFlowView(tokens: tokens, verse: row.verse)
-                } else {
-                    // Global red-letter reading path (WOC from module markup)
-                    // `body`: the verse without the section titles its cell stores.
-                    // Not selectable: on iOS 27 a selectable text lays a UIKit selection
-                    // layer over itself, and its tap, double-tap and loupe recognizers meet
-                    // every finger first, so a tap selected the verse late or not at all
-                    // (Kevin, 2026-12-05, worst in the book). Copying is in the long-press
-                    // sheet (`HighlightSheet`).
-                    RedLetterText(
-                        raw: row.body,
-                        plainFallback: row.plain,
-                        allowsSelection: false,
-                        verseNumber: row.verse,
-                        rtfCell: row.bodyIsRTF
-                    )
-                }
-            }
+            // Global red-letter reading path (WOC from module markup). Open for study the verse
+            // is this same text, with its words' taps laid over it (`StudyWords`).
+            // `body`: the verse without the section titles its cell stores.
+            // Not selectable: on iOS 27 a selectable text lays a UIKit selection layer over
+            // itself, and its tap, double-tap and loupe recognizers meet every finger first, so
+            // a tap selected the verse late or not at all (Kevin, 2026-12-05, worst in the
+            // book). Copying is in the long-press sheet (`HighlightSheet`).
+            RedLetterText(
+                raw: row.body,
+                plainFallback: row.plain,
+                allowsSelection: false,
+                verseNumber: row.verse,
+                rtfCell: row.bodyIsRTF,
+                showsCodes: studyMode,
+                studyTokens: tokens,
+                // Only the open verse has words to hold. An action cannot be compared, so one
+                // given to every verse had each of them drawn again on every tap.
+                onHoldWord: tokens == nil ? nil : onHighlight,
+                onFill: isSelected || highlight != nil
+            )
             .contentShape(Rectangle())
             .onTapGesture { onSelect() }
-            .onLongPressGesture(minimumDuration: 0.35) { onHighlight() }
+            .onLongPressGesture(minimumDuration: Self.holdTime) { onHighlight() }
         }
         .padding(.horizontal, ReadingMetrics.rowInset(fontSize: themes.bodyFontSize))
         .padding(.vertical, Self.verticalPadding)
@@ -539,7 +634,7 @@ struct VerseRowView: View {
 
     private var backgroundFill: Color {
         if let highlight {
-            return highlight.color
+            return highlight.wash(on: themes.theme)
         }
         if isSelected {
             return themes.theme.selectionFill
@@ -548,147 +643,7 @@ struct VerseRowView: View {
     }
 }
 
-struct TokenFlowView: View {
-    /// What the tokens are: the verse's text, or one of its section titles (drawn as a
-    /// centred heading, with the same taps).
-    enum Style {
-        case verse
-        case title
-        case minorTitle
-    }
-
-    @Environment(StudySession.self) private var session
-    @Environment(ThemeManager.self) private var themes
-    let tokens: [VerseToken]
-    let verse: Int
-    var style: Style = .verse
-
-    var body: some View {
-        WrappingHStack(alignment: style == .verse ? .leading : .center, spacing: 3) {
-            if style == .verse {
-                // Same inline marker as the reading path, so switching modes does not
-                // shift the text column.
-                Text("\(verse)\u{2009}")
-                    .font(BibleFont.bold(
-                        size: ReadingMetrics.verseNumberSize(fontSize: themes.bodyFontSize),
-                        family: themes.readingFontFamily
-                    ))
-                    .foregroundStyle(themes.theme.secondaryText)
-                    .baselineOffset(themes.bodyFontSize * 0.28)
-                    .accessibilityLabel("Versículo \(verse)")
-            }
-
-            ForEach(tokens) { token in
-                tokenView(token)
-            }
-        }
-    }
-
-    private func ink(for token: VerseToken) -> Color {
-        if token.isWordsOfChrist { return themes.theme.wordsOfChrist }
-        return style == .minorTitle ? themes.theme.secondaryText : themes.theme.primaryText
-    }
-
-    /// Hebrew / Greek → Libertinus Serif only; Latin → selected reading family.
-    private func tokenFont(for token: VerseToken, caption: Bool = false) -> Font {
-        let size = caption
-            ? max(11, themes.bodyFontSize - 4)
-            : VerseHeadingsView.fontSize(style, body: themes.bodyFontSize)
-        if ScriptText.isPrimarilyHebrewOrGreek(token.text) {
-            return BiblicalScriptFont.body(size: size)
-        }
-        if caption {
-            return BibleFont.caption(size: themes.bodyFontSize, family: themes.readingFontFamily)
-        }
-        return VerseHeadingsView.font(style, body: themes.bodyFontSize, family: themes.readingFontFamily)
-    }
-
-    @ViewBuilder
-    private func tokenView(_ token: VerseToken) -> some View {
-        switch token.kind {
-        case .whitespace:
-            Text(" ")
-                .font(tokenFont(for: token))
-        case .punctuation:
-            Text(token.text)
-                .font(tokenFont(for: token))
-                .foregroundStyle(ink(for: token))
-        case .strong:
-            Button {
-                let nearby = nearbyWord(for: token)
-                session.tapStrong(token.text, nearbyWord: nearby, verseNumber: verse)
-            } label: {
-                Text(token.text)
-                    .font(BibleFont.caption(size: themes.bodyFontSize, family: themes.readingFontFamily))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Color.indigo.opacity(0.85), in: Capsule())
-            }
-            .buttonStyle(.plain)
-        case .word, .other:
-            if token.isTappableWord {
-                Button {
-                    session.tapWord(token, verseNumber: verse)
-                } label: {
-                    Text(token.text)
-                        .font(tokenFont(for: token))
-                        .foregroundStyle(ink(for: token))
-                        .underline(token.strongCodes.isEmpty == false, color: .indigo.opacity(0.45))
-                }
-                .buttonStyle(.plain)
-            } else {
-                Text(token.text)
-                    .font(tokenFont(for: token))
-                    .foregroundStyle(ink(for: token))
-            }
-        }
-    }
-
-    private func nearbyWord(for strong: VerseToken) -> String? {
-        // 1) Word token that is *linked* to this Strong code (most accurate)
-        let target = Set(StrongNormalizer.candidates(strong.text))
-        if !target.isEmpty,
-           let linked = tokens.first(where: { tok in
-               tok.kind == .word
-                   && StrongResolve.isPlausibleSpanishGloss(tok.text)
-                   && tok.strongCodes.contains {
-                       !Set(StrongNormalizer.candidates($0)).isDisjoint(with: target)
-                   }
-           }) {
-            return linked.text
-        }
-
-        guard let idx = tokens.firstIndex(of: strong) else {
-            if let w = session.selectedWord, StrongResolve.isPlausibleSpanishGloss(w) {
-                return w
-            }
-            return nil
-        }
-
-        // 2) Interlinear order is typically STRONG then Spanish (blu) — look forward first
-        for i in (idx + 1)..<tokens.count {
-            if tokens[i].kind == .word, StrongResolve.isPlausibleSpanishGloss(tokens[i].text) {
-                return tokens[i].text
-            }
-            // Stop at the next Strong so we don't steal a later word's gloss
-            if tokens[i].kind == .strong { break }
-        }
-        // 3) Fallback: nearest previous Spanish (within one Strong gap)
-        for i in stride(from: idx - 1, through: 0, by: -1) {
-            if tokens[i].kind == .word, StrongResolve.isPlausibleSpanishGloss(tokens[i].text) {
-                return tokens[i].text
-            }
-            if tokens[i].kind == .strong { break }
-        }
-        if let w = session.selectedWord, StrongResolve.isPlausibleSpanishGloss(w) {
-            return w
-        }
-        return nil
-    }
-}
-
-/// Simple wrapping horizontal stack for verse tokens.
+/// Simple wrapping horizontal stack, for chips that flow over several rows.
 struct WrappingHStack: Layout {
     var alignment: HorizontalAlignment = .leading
     var spacing: CGFloat = 4
@@ -762,5 +717,26 @@ struct WrappingHStack: Layout {
             rowHeight = max(rowHeight, size.height)
         }
         placeRow()
+    }
+}
+
+private extension View {
+    /// Once for each view that is built, not each time it comes back on screen: from another
+    /// tab, a list stands where the reader left it.
+    func onFirstAppear(_ action: @escaping () -> Void) -> some View {
+        modifier(FirstAppearModifier(action: action))
+    }
+}
+
+private struct FirstAppearModifier: ViewModifier {
+    let action: () -> Void
+    @State private var hasAppeared = false
+
+    func body(content: Content) -> some View {
+        content.onAppear {
+            guard !hasAppeared else { return }
+            hasAppeared = true
+            action()
+        }
     }
 }

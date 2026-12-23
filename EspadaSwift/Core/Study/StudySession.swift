@@ -68,6 +68,23 @@ final class StudySession {
     var chapterVerses: [VerseRow] = []
     /// Tokens only for the currently selected verse (performance).
     var selectedVerseTokens: [VerseToken] = []
+    /// The word or Strong number last tapped in a verse: the reader keeps it marked there.
+    private var studiedToken: StudiedToken?
+
+    private struct StudiedToken {
+        let book: Int
+        let chapter: Int
+        let id: VerseToken.ID
+        /// For a tapped number: the word it stands for there, empty where the verse has none for
+        /// it («•»). nil for a tapped word.
+        var ownWord: String?
+    }
+
+    /// Whether this is the tapped word the study tabs are showing (not a searched one).
+    func isStudied(_ token: VerseToken) -> Bool {
+        guard selectionSource != .search, selectedWord != nil || strongCode != nil, let studiedToken else { return false }
+        return studiedToken.id == token.id && studiedToken.book == book && studiedToken.chapter == chapter
+    }
     var isLoadingChapter = false
     var chapterError: String?
 
@@ -400,6 +417,13 @@ final class StudySession {
 
         // Prefer real Spanish (user tap / blu / lexicon gloss), never morphology noise
         related = related.filter { StrongResolve.isPlausibleSpanishGloss($0) }
+        // Only words the reader sees in the verse: a tagged Bible's grammar codes are tokens
+        // too, and «NNSN» was listed as a Spanish word.
+        if let row = chapterVerses.first(where: { $0.verse == verse }), ESwordText.hasReaderMarks(row.body) {
+            let runs = ESwordText.readingRuns(from: row.body, rtfCell: row.bodyIsRTF)
+            let shown = Set(VerseWordMap.words(in: VerseWordMap.text(of: runs)).map { $0.text.lowercased() })
+            if !shown.isEmpty { related = related.filter { shown.contains($0.lowercased()) } }
+        }
         let hitSpanish = strongHits
             .map(\.spanish)
             .first(where: { StrongResolve.isPlausibleSpanishGloss($0) })
@@ -411,13 +435,18 @@ final class StudySession {
             guard !entry.plain.isEmpty else { return [] }
             return StrongResolve.extractSpanishGlossesFromLexiconPlain(entry.plain)
         }()
+        // (A tapped number without a word there is not named by its other places in the verse.)
+        let elsewhere = tappedNumberWord?.isEmpty == true ? nil : related.first
         var spanish = QueryNormalizer.preferredSpanishHeadword(
-            [selectedWord, hitSpanish, related.first, lexiconGlosses.first].compactMap { $0 }
+            [selectedWord, hitSpanish, elsewhere, lexiconGlosses.first].compactMap { $0 }
                 .filter { StrongResolve.isPlausibleSpanishGloss($0) }
         )
         if let s = spanish {
             related.removeAll { $0.caseInsensitiveCompare(s) == .orderedSame }
-            related.insert(s, at: 0)
+            // The dictionary's words for a number the verse leaves without Spanish (H853, which
+            // Spanish has no word for) are not in the verse.
+            let text = chapterVerses.first(where: { $0.verse == verse })?.plain ?? ""
+            if text.isEmpty || text.localizedCaseInsensitiveContains(s) { related.insert(s, at: 0) }
         }
         // Lexicon glosses are NOT "the same Strong in this verse" — they are the
         // dictionary's own RV1960 rendering list and now have their own row in the UI.
@@ -1155,8 +1184,14 @@ final class StudySession {
         return (b, c, v)
     }
 
+    /// Goes up when the reader asks for the passage already in hand (the marked number of a
+    /// panel, the first of the recent verses): nothing of it changes, and the page, which they
+    /// may have moved on, goes back to it.
+    private(set) var placeAsked = 0
+
     func goTo(book: Int, chapter: Int, verse: Int = 1) {
         let loc = Self.normalizeLocation(book: book, chapter: chapter, verse: verse)
+        if loc.book == self.book, loc.chapter == self.chapter, loc.verse == self.verse { placeAsked += 1 }
         self.book = loc.book
         self.chapter = loc.chapter
         self.verse = loc.verse
@@ -1166,6 +1201,14 @@ final class StudySession {
         trackRecentVerse(book: self.book, chapter: self.chapter, verse: self.verse)
         persist()
         scheduleNavigationReload(includeChapter: true)
+    }
+
+    /// A verse of this chapter chosen by its number. (`selectVerse` is a tap on its text too,
+    /// which must not move under the finger.)
+    func goTo(verse v: Int) {
+        let before = verse
+        selectVerse(v)
+        if verse == before { placeAsked += 1 }
     }
 
     func selectVerse(_ v: Int) {
@@ -1314,6 +1357,7 @@ final class StudySession {
         let linked: [String] = TaggedTwin.primaryFirst(token.strongCodes.compactMap { StrongResolve.normalizeStrong($0) })
 
         selectedWord = cleaned
+        studiedToken = StudiedToken(book: book, chapter: chapter, id: token.id)
         selectionSource = .wordTap
         wordTapSerial &+= 1
         lexiconEntry = nil
@@ -1394,24 +1438,24 @@ final class StudySession {
         }
     }
 
-    func tapStrong(_ code: String, nearbyWord: String? = nil, verseNumber: Int? = nil) {
+    /// `token`: the number as it stands in the verse, when it was tapped there.
+    func tapStrong(_ code: String, verseNumber: Int? = nil, token: VerseToken? = nil) {
         if let verseNumber {
             verse = verseNumber
         }
+        studiedToken = token.map { StudiedToken(book: book, chapter: chapter, id: $0.id, ownWord: $0.gloss ?? "") }
         ensureTokensForSelectedVerse()
         let normalized = StrongNormalizer.normalize(code)
 
-        // Prefer Spanish that is *linked* to this Strong (token.strongCodes), then nearby gloss.
-        let linkedSpanish = spanishGlossLinkedToStrong(normalized)
+        // The word the tapped number stands for. One that has none (the interlinear leaves H853
+        // without Spanish) shows none: by its code alone it took a neighbour's, or the last word
+        // tapped. From elsewhere, a word *linked* to this Strong (token.strongCodes).
+        let linkedSpanish = token.map(\.gloss) ?? spanishGlossLinkedToStrong(normalized)
         if let linkedSpanish {
             selectedWord = QueryNormalizer.preferredSpanishHeadword(
                 QueryNormalizer.dictionaryVariants(linkedSpanish)
             ) ?? linkedSpanish
-        } else if let nearbyWord, StrongResolve.isPlausibleSpanishGloss(nearbyWord) {
-            selectedWord = QueryNormalizer.preferredSpanishHeadword(
-                QueryNormalizer.dictionaryVariants(nearbyWord)
-            ) ?? nearbyWord
-        } else if let existing = selectedWord, StrongResolve.isPlausibleSpanishGloss(existing) {
+        } else if token == nil, let existing = selectedWord, StrongResolve.isPlausibleSpanishGloss(existing) {
             // keep existing Spanish only if it is not a leftover from a previous Strong
         } else {
             selectedWord = nil
@@ -1533,19 +1577,53 @@ final class StudySession {
         }
     }
 
+    /// The word of the number last tapped in a verse, empty where it has none there; nil after
+    /// anything else (a tapped word, a search, another verse).
+    private var tappedNumberWord: String? {
+        selectionSource == .strongTap ? studiedToken?.ownWord : nil
+    }
+
+    /// Of the places where a verse has a number, the tapped one: those with its word, or those
+    /// without any. All of them, unnamed, where the interlinear words it another way.
+    static func hits(_ hits: [StrongHit], standingFor word: String) -> [StrongHit] {
+        let own = hits.filter { hit in
+            let named = StrongResolve.isPlausibleSpanishGloss(hit.spanish)
+            return word.isEmpty ? !named : named && stands(hit.spanish, for: word)
+        }
+        guard own.isEmpty else { return own }
+        return hits.map { hit in
+            var unnamed = hit
+            unnamed.spanish = ""
+            return unnamed
+        }
+    }
+
+    /// The word, or a gloss with it among others. (An article is the beginning of too many words.)
+    private static func stands(_ gloss: String, for word: String) -> Bool {
+        guard StrongResolve.scoreTokenMatch(word: word, spanish: gloss) < 70 else { return true }
+        return gloss.split(separator: " ").contains { part in
+            let score = StrongResolve.scoreTokenMatch(word: word, spanish: String(part))
+            return score == 100 || (part.count > 3 && score >= 70)
+        }
+    }
+
     /// Apply a resolve result onto selection state.
     private func applyStrongResolve(_ result: ResolveStrongsResult) {
         isResolvingStrongs = false
+        // The interlinear is asked by the code alone and answers with every place the verse has
+        // it, those with Spanish first: a number tapped over «•» took another one's word.
+        let ownWord = tappedNumberWord
+        let hits = ownWord.map { Self.hits(result.hits, standingFor: $0) } ?? result.hits
         // Keep the Spanish the user actually tapped (or typed). Interlinear blu may
         // differ slightly (deleitarás vs deleitate); never replace with morph junk.
-        let bluSpanish = result.hits
+        let bluSpanish = hits
             .map(\.spanish)
             .first(where: { StrongResolve.isPlausibleSpanishGloss($0) })
         let userSpanish = QueryNormalizer.preferredSpanishHeadword(
-            [selectedWord, bluSpanish, result.word].compactMap { $0 }
+            [selectedWord, bluSpanish, ownWord == nil ? result.word : nil].compactMap { $0 }
                 .filter { StrongResolve.isPlausibleSpanishGloss($0) }
         )
-        strongHits = result.hits.map { hit in
+        strongHits = hits.map { hit in
             var h = hit
             if !StrongResolve.isPlausibleSpanishGloss(h.spanish) {
                 h.spanish = userSpanish ?? ""
@@ -1913,6 +1991,7 @@ final class StudySession {
 
     func clearSelection() {
         selectedWord = nil
+        studiedToken = nil
         strongCode = nil
         strongHits = []
         strongResolveNote = nil
@@ -1949,6 +2028,8 @@ final class StudySession {
             QueryNormalizer.dictionaryVariants(trimmed)
         ) ?? trimmed
         selectedWord = cleaned
+        // The word marked in the verse is no longer the one studied.
+        studiedToken = nil
         selectionSource = .search
         focusedTab = .dictionary
         focusToken = UUID()
@@ -1970,6 +2051,7 @@ final class StudySession {
     func searchLexicon(_ query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        studiedToken = nil
 
         let isStrong = Self.isLexiconCode(trimmed)
         if isStrong {
@@ -2166,7 +2248,7 @@ final class StudySession {
             var map: [Int: String] = [:]
             for row in rows {
                 // Prefer fully cleaned plain Spanish
-                let plain = row.plain.isEmpty ? ESwordText.bibleFieldToPlain(row.body, rtfCell: row.bodyIsRTF) : row.plain
+                let plain = row.plain.isEmpty ? ESwordText.versePlain(row.body, rtfCell: row.bodyIsRTF) : row.plain
                 if !plain.isEmpty {
                     map[row.verse] = plain
                 }

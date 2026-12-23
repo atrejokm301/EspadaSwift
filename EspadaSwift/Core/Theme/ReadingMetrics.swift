@@ -50,6 +50,12 @@ enum ReadingMetrics {
         return min(11, 8 + growth(fontSize) * 0.06)
     }
 
+    /// Size of what is set among a verse's words without being one: a footnote's letter, a
+    /// Strong number. In stored units, as `verseNumberSize`.
+    static func markSize(fontSize: CGFloat) -> CGFloat {
+        max(9, fontSize * 0.58)
+    }
+
     /// Size of a verse number, which is **subordinate** to the text it marks.
     ///
     /// Verse numbers are marginalia — reference furniture, not prose. Printed Bibles set

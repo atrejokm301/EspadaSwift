@@ -28,6 +28,18 @@ enum EspadaAdaptive {
         isPadDevice || wideWindow
     }
 
+    /// Whether a panel opens beside what was touched instead of as a sheet: on the iPhone Duo's
+    /// inner display, where a sheet greys the whole book out and stands away from the finger. A
+    /// phone folded with a panel open keeps those of the text (a held verse, the verses of a
+    /// number) as sheets; those of the book's tool rail close, since the rail goes too.
+    static func opensBeside(wideWindow: Bool) -> Bool {
+        wideWindow && !isPadDevice
+    }
+
+    /// The title bar over what a panel holds, with the strip the system leaves above it. (In a
+    /// plain window, as tests host a panel, the bar stands without that strip.)
+    static let panelBar: CGFloat = 74
+
     /// For a popover's or sheet's own layout (side-by-side columns, bigger cards): wide only
     /// where it gets iPad room. On the iPhone Duo's inner display a popover or sheet stays in
     /// one half of the screen, so its content takes the phone layout there.
@@ -47,8 +59,20 @@ enum EspadaAdaptive {
     /// The Duo keeps a popover inside one half of the screen. Measured on the device on
     /// 2026-12-05: 435 × 560 pt held sideways, and about 378 pt wide when it opens beside the
     /// book's tool rail. A top-bar button leaves about 524 pt below it. So: no minimum, and
-    /// an ideal that already fits.
-    static let duoPopoverIdeal = CGSize(width: 360, height: 500)
+    /// an ideal that already fits. (At 360 pt the chosen verse's box, in the book's left page,
+    /// came out 2 pt past the panel over it, like a stray line.)
+    static let duoPopoverIdeal = CGSize(width: 368, height: 524)
+
+    /// How tall the passage pickers' sheet is on a phone: under the bar with the button that
+    /// opened it (at 520 pt its top edge cut that bar in half on the Duo closed).
+    static let passageSheetHeight: CGFloat = 500
+
+    /// iOS has made a sheet as tall as the screen, whatever height it asked for: there was no
+    /// room for it (a phone on its side), or the keyboard came up under it. (Past what it asked
+    /// for, a sheet has the home indicator's strip, never this much.)
+    static func sheetFillsTheScreen(asked: CGFloat, given: CGFloat) -> Bool {
+        given < asked || given > asked + 60
+    }
 
     /// The book/chapter and recent-verses popovers. iPad, and every iPhone whose window is
     /// not wide, keep the original 640 × 480 minimum and 720 × 560 ideal.
@@ -175,7 +199,7 @@ extension View {
     /// Sheet detents for the passage picker. Wide: one large detent.
     /// iPhone: one fixed mid height (multi-detent sheets re-layout while scrolling and feel clumsy).
     func espadaSheetChrome(wide: Bool) -> some View {
-        let detents: Set<PresentationDetent> = wide ? [.large] : [.height(520)]
+        let detents: Set<PresentationDetent> = wide ? [.large] : [.height(EspadaAdaptive.passageSheetHeight)]
         return self
             .presentationDetents(detents)
             .presentationDragIndicator(.visible)
@@ -194,11 +218,22 @@ extension View {
             .presentationBackgroundInteraction(wide ? .automatic : .disabled)
     }
 
+    /// A panel's bar stays while the panel scrolls. iOS 27 takes it away to give a page more room,
+    /// and with it went a small panel's «Cerrar», what it holds cut off under its handle.
+    func espadaPanelBarStays() -> some View {
+        toolbarMinimizationBehavior(.never, for: .navigationBar)
+            // Under a bar that stays, a list leaves as much room over its first section as
+            // between two of them.
+            .contentMargins(.top, 0, for: .scrollContent)
+    }
+
     /// Popover size for the book/chapter and recent-verses pickers on iPad and the iPhone
     /// Duo's inner display (`EspadaAdaptive.passagePopoverSize`).
-    /// Phone (`wide == false`): no size forced at all (iPad minimums were breaking the sheet).
-    func espadaPassagePopoverFrame(wide: Bool) -> some View {
-        modifier(EspadaPopoverFrame(kind: .passage, wide: wide))
+    /// Phone (`wide == false`): no size forced at all (iPad minimums were breaking the sheet),
+    /// only the width it would like where iOS asks for one.
+    /// `height`: what the content needs, when that is less.
+    func espadaPassagePopoverFrame(wide: Bool, height: CGFloat? = nil) -> some View {
+        modifier(EspadaPopoverFrame(kind: .passage, wide: wide, height: height))
     }
 
     /// Popover size for the theme picker on iPad and the iPhone Duo's inner display
@@ -216,18 +251,24 @@ private struct EspadaPopoverFrame: ViewModifier {
 
     let kind: Kind
     let wide: Bool
+    var height: CGFloat?
     @Environment(\.espadaWideWindow) private var wideWindow
 
     func body(content: Content) -> some View {
         let isPad = EspadaAdaptive.isPadDevice
+        let most = height ?? .infinity
         let size = switch kind {
         case .passage: EspadaAdaptive.passagePopoverSize(isPad: isPad, wideWindow: wideWindow)
         case .theme: EspadaAdaptive.themePopoverSize(isPad: isPad, wideWindow: wideWindow)
         }
+        // On a phone held sideways a sheet is as wide as what it holds, and a list or a grid has no
+        // width of its own: turning the phone with one open left a narrow strip of it.
+        let onAPhone = kind == .passage && !isPad ? EspadaAdaptive.duoPopoverIdeal.width : nil
         content.frame(
-            minWidth: wide ? size.min?.width : nil, idealWidth: wide ? size.ideal.width : nil,
+            minWidth: wide ? size.min?.width : nil, idealWidth: wide ? size.ideal.width : onAPhone,
             maxWidth: wide ? size.max.width : nil,
-            minHeight: wide ? size.min?.height : nil, idealHeight: wide ? size.ideal.height : nil,
-            maxHeight: wide ? size.max.height : nil)
+            minHeight: wide ? size.min.map { min($0.height, most) } : nil,
+            idealHeight: wide ? min(size.ideal.height, most) : nil,
+            maxHeight: wide ? min(size.max.height, most) : nil)
     }
 }

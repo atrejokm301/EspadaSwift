@@ -12,6 +12,7 @@ struct ThemePickerView: View {
     @Environment(\.espadaWideWindow) private var wideWindow
     /// Shared with the 📖 button in the Bible's toolbar.
     @AppStorage(BookLayoutPolicy.enabledKey) private var bookLayoutEnabled = true
+    @AppStorage(BookLook.storageKey) private var bookLook = BookLook.standard
 
     /// True where choosing Libro or Desplazamiento takes away the button this panel opened
     /// from: the book's tool rail, and the Bible's bar while the book can show. The panel
@@ -61,13 +62,13 @@ struct ThemePickerView: View {
             .espadaThemedScreen()
             .navigationTitle("Apariencia")
             .navigationBarTitleDisplayMode(.inline)
+            .espadaPanelBarStays()
             .toolbar {
+                // Everything here applies at once, so one button closes it, as in the other panels.
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cerrar") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Listo") { dismiss() }
-                        .fontWeight(.semibold)
+                        .fontWeight(.medium)
+                        .foregroundStyle(themes.theme.accentInk)
                 }
             }
         }
@@ -123,11 +124,12 @@ struct ThemePickerView: View {
         VStack(alignment: .leading, spacing: 24) {
             fontSizeCard(themes: themes)
 
-            fontFamilyCard(themes: themes)
-
+            // Before the fonts: below them, nothing on the open panel said it was there.
             if offersReadingView {
                 readingViewCard(themes: themes)
             }
+
+            fontFamilyCard(themes: themes)
 
             Text("Tema")
                 .font(.headline)
@@ -150,11 +152,12 @@ struct ThemePickerView: View {
             HStack {
                 Label("Tamaño del texto", systemImage: "textformat.size")
                     .font(useWideLayout ? .title3.weight(.semibold) : .headline)
+                    .wholeWords()
                     .foregroundStyle(themes.theme.primaryText)
                 Spacer()
                 Text("\(Int(themes.bodyFontSize))")
                     .font(.title3.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(themes.theme.accent)
+                    .foregroundStyle(themes.theme.accentInk)
             }
 
             HStack(spacing: 12) {
@@ -178,10 +181,10 @@ struct ThemePickerView: View {
                     .frame(width: 28, alignment: .center)
             }
 
-            // Quick sizes for large print without hunting the slider. Five everywhere: six in
-            // iPad's half-width card made each pill narrower than tall, an upright oval.
+            // Quick sizes for large print without hunting the slider: circles, the numbers fit.
             let sizes = [14, 18, 24, 32, 50]
-            HStack(spacing: 6) {
+            // Two rows of them in iPad's half-width card.
+            WrappingHStack(spacing: 8) {
                 ForEach(sizes, id: \.self) { size in
                     let selected = Int(themes.bodyFontSize) == size
                     Button {
@@ -189,25 +192,18 @@ struct ThemePickerView: View {
                         themes.bodyFontSize = Double(size)
                     } label: {
                         Text("\(size)")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(selected ? Color.white : themes.theme.primaryText)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, useWideLayout ? 8 : 7)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(selected ? themes.theme.accent : themes.theme.background.opacity(0.45))
-                            )
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .strokeBorder(
-                                        selected ? Color.clear : themes.theme.hairline,
-                                        lineWidth: 1
-                                    )
-                            )
-                            .contentShape(Rectangle())
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(selected ? themes.theme.onAccent : themes.theme.primaryText)
+                            .fitsFixedCircle()
+                            .padding(.horizontal, 6)
+                            .frame(width: 44, height: 44)
+                            .background(selected ? themes.theme.accentFill : themes.theme.background.opacity(0.45), in: Circle())
+                            .overlay(Circle().strokeBorder(selected ? Color.clear : themes.theme.hairline, lineWidth: 1))
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Tamaño \(size)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
 
@@ -226,18 +222,15 @@ struct ThemePickerView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Fuente de lectura", systemImage: "textformat")
                 .font(useWideLayout ? .title3.weight(.semibold) : .headline)
+                .wholeWords()
                 .foregroundStyle(themes.theme.primaryText)
 
             Text("Español y UI. Hebreo y griego usan Libertinus Serif.")
                 .font(.caption)
                 .foregroundStyle(themes.theme.secondaryText)
 
-            LazyVGrid(
-                columns: useWideLayout
-                    ? [GridItem(.adaptive(minimum: 140), spacing: 10)]
-                    : [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-                spacing: 8
-            ) {
+            // Pills as wide as their names, one after another.
+            WrappingHStack(alignment: .leading, spacing: 8) {
                 ForEach(ReadingFontFamily.allCases) { family in
                     let selected = themes.readingFontFamily == family
                     Button {
@@ -245,15 +238,13 @@ struct ThemePickerView: View {
                     } label: {
                         Text(family.label)
                             .font(BibleFont.body(size: 14, family: family))
-                            .foregroundStyle(selected ? Color.white : themes.theme.primaryText)
+                            .foregroundStyle(selected ? themes.theme.onAccent : themes.theme.primaryText)
                             .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: 44)
                             .background(
                                 Capsule(style: .continuous)
-                                    .fill(selected ? themes.theme.accent : themes.theme.background.opacity(0.45))
+                                    .fill(selected ? themes.theme.accentFill : themes.theme.background.opacity(0.45))
                             )
                             .overlay(
                                 Capsule(style: .continuous)
@@ -286,13 +277,14 @@ struct ThemePickerView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Vista de lectura", systemImage: "book.pages")
                 .font(useWideLayout ? .title3.weight(.semibold) : .headline)
+                .wholeWords()
                 .foregroundStyle(themes.theme.primaryText)
 
             Text("Con el teléfono abierto de lado: dos páginas como un libro, o el texto continuo como en el iPhone.")
                 .font(.caption)
                 .foregroundStyle(themes.theme.secondaryText)
 
-            HStack(spacing: 10) {
+            WrappingHStack(alignment: .leading, spacing: 8) {
                 readingViewPill("Libro", systemImage: "book.pages", selected: shownBookLayout, themes: themes) {
                     chooseReadingView(book: true)
                 }
@@ -300,10 +292,53 @@ struct ThemePickerView: View {
                     chooseReadingView(book: false)
                 }
             }
+
+            if shownBookLayout {
+                Text("Estilo del libro")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(themes.theme.primaryText)
+                    .padding(.top, 4)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible())], spacing: 14) {
+                    ForEach(BookLook.allCases) { look in
+                        lookTile(look, themes: themes)
+                    }
+                }
+            }
         }
         .padding(useWideLayout ? 20 : 16)
         .background(cardBackground)
         .overlay(cardStroke)
+    }
+
+    /// A look as a picture of the book in it: the panel covers the left page, where the looks
+    /// differ the most, and a name alone told nothing.
+    private func lookTile(_ look: BookLook, themes: ThemeManager) -> some View {
+        let selected = bookLook == look
+        return Button {
+            bookLook = look
+        } label: {
+            VStack(spacing: 7) {
+                BookLookPicture(look: look)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
+                            .strokeBorder(selected ? themes.theme.accent : themes.theme.hairline, lineWidth: selected ? 2.5 : 1)
+                    }
+                HStack(spacing: 5) {
+                    Text(look.label)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill").font(.subheadline)
+                    }
+                }
+                .foregroundStyle(selected ? themes.theme.accentInk : themes.theme.primaryText)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Estilo del libro: \(look.label)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     /// Where the choice takes away the button this panel opened from, the panel closes and
@@ -328,16 +363,16 @@ struct ThemePickerView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Label(title, systemImage: systemImage)
+            HStack(spacing: 6) {
+                Image(systemName: systemImage)
+                Text(title)
+            }
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(selected ? Color.white : themes.theme.primaryText)
+                .foregroundStyle(selected ? themes.theme.onAccent : themes.theme.primaryText)
                 .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
-                // Room for «Desplazamiento» in the Duo's 360 pt popover.
-                .padding(.horizontal, 10)
-                .background(Capsule().fill(selected ? themes.theme.accent : themes.theme.background.opacity(0.45)))
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background(Capsule().fill(selected ? themes.theme.accentFill : themes.theme.background.opacity(0.45)))
                 .overlay(Capsule().strokeBorder(selected ? Color.clear : themes.theme.hairline, lineWidth: 1))
                 .contentShape(Rectangle())
         }
@@ -350,6 +385,7 @@ struct ThemePickerView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label("Vista previa", systemImage: "text.book.closed")
                 .font(.title3.weight(.semibold))
+                .wholeWords()
                 .foregroundStyle(themes.theme.primaryText)
             previewInner(themes: themes)
             Spacer(minLength: 0)

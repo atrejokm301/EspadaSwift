@@ -9,40 +9,60 @@ struct StudyPeekSheet: View {
 
     let peek: StudyPeek
 
+    var body: some View {
+        NavigationStack {
+            StudyPeekView(peek: peek, onLink: { session.openStudyLink($0) }, onLeave: { dismiss() })
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cerrar") { dismiss() }
+                            .fontWeight(.medium)
+                            .foregroundStyle(themes.theme.accentInk)
+                    }
+                }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+/// What a Strong number or a Bible reference stands for, and the way to it: in a sheet of its own
+/// (`StudyPeekSheet`), or inside the cross references (`CrossReferenceSheet`).
+struct StudyPeekView: View {
+    @Environment(StudySession.self) private var session
+    @Environment(ThemeManager.self) private var themes
+
+    let peek: StudyPeek
+    /// A link inside what is shown.
+    let onLink: (StudyLink) -> Void
+    /// The reader went to the passage or the entry: what this stands in closes.
+    let onLeave: () -> Void
+
     @State private var verseRows: [VerseRow] = []
     @State private var strongEntry: DictEntry?
     @State private var error: String?
     @State private var isLoading = true
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if isLoading {
-                    ProgressView("Cargando…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error {
-                    ContentUnavailableView("Sin datos", systemImage: "exclamationmark.triangle", description: Text(error))
-                } else {
-                    content
-                }
-            }
-            .espadaThemedScreen()
-            .navigationTitle(peek.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cerrar") { dismiss() }
-                }
-            }
-            .safeAreaInset(edge: .bottom) {
-                actionBar
-            }
-            .task(id: peek.id) {
-                await load()
+        Group {
+            if isLoading {
+                ProgressView("Cargando…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error {
+                ContentUnavailableView("Sin datos", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else {
+                content
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .espadaThemedScreen()
+        .navigationTitle(peek.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .espadaPanelBarStays()
+        .safeAreaInset(edge: .bottom) {
+            actionBar
+        }
+        .task(id: peek.id) {
+            await load()
+        }
     }
 
     @ViewBuilder
@@ -79,7 +99,7 @@ struct StudyPeekSheet: View {
                 case .strong(let code):
                     Text(code)
                         .font(themes.titleFont)
-                        .foregroundStyle(themes.theme.accent)
+                        .foregroundStyle(themes.theme.accentInk)
                     // The number's Spanish, also when the lexicon in use has no entry for it.
                     StrongRenderingsRow(code: code, currentLexiconPath: session.activeLexiconPath)
                     if let entry = strongEntry {
@@ -88,9 +108,7 @@ struct StudyPeekSheet: View {
                             .foregroundStyle(themes.theme.primaryText)
                         Divider().overlay(themes.theme.hairline)
                         // Nested links inside the popup definition
-                        LinkableStudyText(plain: entry.plain) { nested in
-                            session.openStudyLink(nested)
-                        }
+                        LinkableStudyText(plain: entry.plain, onLink: onLink)
                     } else {
                         Text("No hay entrada de léxico para \(code) con el módulo actual. Elija un léxico Strong en el menú (punto verde).")
                             .font(themes.bodyFont)
@@ -111,31 +129,30 @@ struct StudyPeekSheet: View {
                     session.goTo(book: book, chapter: chapter, verse: verse)
                     session.focusedTab = .bible
                     session.focusToken = UUID()
-                    dismiss()
+                    onLeave()
                 } label: {
                     Label("Ir al pasaje", systemImage: "book.fill")
-                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
+                .buttonStyle(.espadaSolid)
 
             case .strong(let code):
                 Button {
                     session.tapStrong(code)
-                    dismiss()
+                    onLeave()
                 } label: {
                     Label("Abrir en Léxico", systemImage: "globe.europe.africa")
-                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
+                .buttonStyle(.espadaSolid)
             }
         }
-        .padding(.horizontal, 16)
+        // As wide as its words, in line with the text above it.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .background {
+            // To the panel's edges: on the closed Duo it ended in a line at the column kept clear.
             EspadaGlassBackground(style: .chrome)
-                .ignoresSafeArea(edges: .bottom)
+                .ignoresSafeArea(edges: [.bottom, .horizontal])
         }
     }
 
@@ -213,6 +230,7 @@ struct LinkableStudyText: View {
     var body: some View {
         Text(displayAttributed)
             .textSelection(.enabled)
+            .readingDirection(of: [plain])
             .frame(maxWidth: .infinity, alignment: .leading)
             .environment(\.openURL, OpenURLAction { url in
                 if let link = StudyLink.from(url: url) {
@@ -229,7 +247,7 @@ struct LinkableStudyText: View {
         let linked = StudyLinkParser.attributed(
             plain,
             bodyColor: themes.theme.primaryText,
-            linkColor: themes.theme.accent,
+            linkColor: themes.theme.accentInk,
             // Hebrew/Greek printed inside a definition becomes tappable wherever the
             // form index can name a Strong's code for it.
             scriptResolver: { store.strong(forOriginalForm: $0) }

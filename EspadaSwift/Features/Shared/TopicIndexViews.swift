@@ -10,7 +10,7 @@ struct TopicIndexButton: View {
         Button(action: action) {
             Label("Índice", systemImage: "list.bullet.indent")
                 .font(.callout.weight(.semibold))
-                .foregroundStyle(themes.theme.accent)
+                .foregroundStyle(themes.theme.accentInk)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -30,7 +30,7 @@ struct LookupCancelButton: View {
     var body: some View {
         Button("Cancelar", action: action)
             .font(.callout.weight(.medium))
-            .foregroundStyle(themes.theme.accent)
+            .foregroundStyle(themes.theme.accentInk)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
             .buttonStyle(.plain)
@@ -54,13 +54,14 @@ struct TopicIndexSheet<Content: View>: View {
                 .background(themes.theme.background)
                 .navigationTitle("Índice")
                 .navigationBarTitleDisplayMode(.inline)
+                .espadaPanelBarStays()
                 .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
                 .onSubmit(of: .search, onSubmit)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Cerrar", action: onClose)
                             .fontWeight(.medium)
-                            .foregroundStyle(themes.theme.accent)
+                            .foregroundStyle(themes.theme.accentInk)
                     }
                 }
                 .toolbarBackground(themes.theme.background, for: .navigationBar)
@@ -145,7 +146,7 @@ struct TopicBrowsedList<EntryView: View>: View {
                     Text(backTitle)
                 }
                 .font(.callout.weight(.semibold))
-                .foregroundStyle(themes.theme.accent)
+                .foregroundStyle(themes.theme.accentInk)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }

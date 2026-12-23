@@ -7,6 +7,7 @@ import SwiftUI
 struct ModulePickerMenu: View {
     @Environment(ThemeManager.self) private var themes
     @Environment(\.espadaToolHitArea) private var toolHitArea
+    @Environment(\.espadaBareToolButtons) private var bare
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.espadaWideWindow) private var wideWindow
 
@@ -17,10 +18,16 @@ struct ModulePickerMenu: View {
     var availability: [String: Bool] = [:]
     /// A circle with the short name only, for the book spread's tool rail.
     var compact = false
+    /// Where the list opens beside the button: the edge that carries the arrow, `.top` for below
+    /// it, `.leading` for its right (the book's tool rail).
+    var arrowEdge: Edge = .top
     let onSelect: (String?) -> Void
 
     @State private var showPicker = false
-    /// Applied in `onDismiss` so module switch doesn’t jank the sheet close.
+    @State private var showBeside = false
+    /// A row of the list, at the reader's text size.
+    @ScaledMetric private var rowHeight: CGFloat = 57
+    /// Applied once the list is gone, so module switch doesn’t jank its close.
     @State private var pendingPath: String??
     @State private var didPick = false
 
@@ -46,7 +53,7 @@ struct ModulePickerMenu: View {
         Button {
             didPick = false
             pendingPath = nil
-            showPicker = true
+            if opensBeside { showBeside = true } else { showPicker = true }
         } label: {
             if compact {
                 circleLabel
@@ -56,44 +63,59 @@ struct ModulePickerMenu: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title): \(selectedLabel)\(selectedHasContent ? ", con datos" : "")")
-        .sheet(isPresented: $showPicker, onDismiss: {
-            if didPick, let pending = pendingPath {
-                let path = pending
-                pendingPath = nil
-                didPick = false
-                DispatchQueue.main.async {
-                    onSelect(path)
-                }
-            } else {
-                pendingPath = nil
-                didPick = false
-            }
-        }) {
-            ModuleVersionPickerSheet(
-                title: kind == .bible ? "Versión bíblica" : title,
-                kind: kind,
-                modules: modules,
-                selectedPath: selectedPath,
-                availability: availability,
-                onSelect: { path in
-                    pendingPath = .some(path)
-                    didPick = true
-                    showPicker = false
-                },
-                onClear: {
-                    pendingPath = .some(nil)
-                    didPick = true
-                    showPicker = false
-                },
-                onDismiss: {
-                    showPicker = false
-                }
-            )
-            // A sheet takes the size the system gives it; a forced minimum only fits on
-            // iPad. On the iPhone Duo's inner display held open, the sheet is about 460 pt
-            // wide, and 520 pt of content was cut off at both sides.
-            .espadaPassagePopoverFrame(wide: useWide && EspadaAdaptive.isPadDevice)
+        .accessibilityShowsLargeContentViewer { Label(selectedLabel, systemImage: "books.vertical") }
+        // On the iPhone Duo's inner display the list opens beside its button, as the book, the
+        // recent verses and the appearance do; elsewhere it is the sheet it was.
+        .popover(isPresented: $showBeside, arrowEdge: arrowEdge) {
+            versionList { showBeside = false }
+                .espadaPassagePopoverFrame(
+                    wide: opensBeside,
+                    height: ModuleVersionPickerSheet.height(
+                        rows: modules.count, rowHeight: rowHeight,
+                        sections: availability.values.contains(true) ? 2 : 0
+                    )
+                )
+                .presentationCompactAdaptation(.sheet)
+                .onDisappear(perform: applyPick)
         }
+        .sheet(isPresented: $showPicker, onDismiss: applyPick) {
+            versionList { showPicker = false }
+                // A sheet takes the size the system gives it; a forced minimum only fits on
+                // iPad.
+                .espadaPassagePopoverFrame(wide: useWide && EspadaAdaptive.isPadDevice)
+        }
+    }
+
+    private var opensBeside: Bool { EspadaAdaptive.opensBeside(wideWindow: wideWindow) }
+
+    private func versionList(close: @escaping () -> Void) -> some View {
+        ModuleVersionPickerSheet(
+            title: kind == .bible ? "Versión bíblica" : title,
+            kind: kind,
+            modules: modules,
+            selectedPath: selectedPath,
+            availability: availability,
+            onSelect: { path in
+                pendingPath = .some(path)
+                didPick = true
+                close()
+            },
+            onClear: {
+                pendingPath = .some(nil)
+                didPick = true
+                close()
+            },
+            onDismiss: close
+        )
+    }
+
+    /// The choice made in the list, once the list is gone.
+    private func applyPick() {
+        let picked = didPick ? pendingPath : nil
+        pendingPath = nil
+        didPick = false
+        guard let path = picked else { return }
+        DispatchQueue.main.async { onSelect(path) }
     }
 
     private var pillLabel: some View {
@@ -124,39 +146,58 @@ struct ModulePickerMenu: View {
                 lineWidth: selectedHasContent ? 1 : 0.5
             )
         )
+        .comfortableTaps()
+    }
+
+    /// A short name on one line, a longer one over two: «RVR1960+» is «RVR» over «1960+». On
+    /// one line it shrank to «RVR196…».
+    static func circleLines(_ name: String) -> [String] {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.count > 6 else { return [name] }
+        let chars = Array(name)
+        // Where the name may be cut: at a space, hyphen or underscore, or where letters turn
+        // into numbers. The cut nearest the middle.
+        let cuts = chars.indices.dropFirst().filter { i in
+            " -_".contains(chars[i]) || (chars[i].isNumber && chars[i - 1].isLetter)
+        }
+        guard let cut = cuts.min(by: { abs($0 * 2 - chars.count) < abs($1 * 2 - chars.count) }) else { return [name] }
+        let first = String(chars[..<cut])
+        let second = String(chars[cut...]).trimmingCharacters(in: CharacterSet(charactersIn: " -_"))
+        return second.isEmpty ? [first] : [first, second]
     }
 
     /// The tool rail's circle: the version's short name («RV60a»), or the books icon while
-    /// none is chosen. Solid like the pill, for the same reason.
+    /// none is chosen. In the same glass as the tools beside it: solid, it was the brightest of
+    /// them on paper and looked switched off on the plain page.
     private var circleLabel: some View {
         Group {
             if let module = selectedModule {
-                Text(module.displayName)
-                    .font(.caption.weight(.bold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .padding(.horizontal, 5)
+                let lines = Self.circleLines(module.displayName)
+                VStack(spacing: -1) {
+                    ForEach(lines.indices, id: \.self) { Text(lines[$0]) }
+                }
+                .font((lines.count > 1 ? Font.caption2 : .caption).weight(.bold))
+                .padding(.horizontal, lines.count > 1 ? 7 : 5)
             } else {
                 Image(systemName: "books.vertical")
                     .font(.body.weight(.semibold))
             }
         }
+        .fitsFixedCircle()
         .foregroundStyle(themes.theme.primaryText)
         .frame(width: BookToolRail.textCircle, height: BookToolRail.textCircle)
-        .background(themes.theme.card, in: Circle())
-        .overlay(
-            Circle().strokeBorder(
-                selectedHasContent ? Color.green.opacity(0.50) : themes.theme.hairline,
-                lineWidth: selectedHasContent ? 1 : 0.5
-            )
-        )
         .contentShape(toolHitArea)
+        .espadaGlassChip(shape: Circle(), liquid: true)
+        .overlay {
+            if selectedHasContent { Circle().strokeBorder(Color.green.opacity(0.50), lineWidth: 1) }
+        }
     }
 }
 
 // MARK: - Version list sheet
 
-private struct ModuleVersionPickerSheet: View {
+/// Internal (not private) so tests can host it at the sizes the iPhone Duo gives a popover.
+struct ModuleVersionPickerSheet: View {
     @Environment(ThemeManager.self) private var themes
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.espadaWideWindow) private var wideWindow
@@ -170,8 +211,16 @@ private struct ModuleVersionPickerSheet: View {
     let onClear: () -> Void
     let onDismiss: () -> Void
 
+    /// As tall as its list, so four Bibles do not open a panel the height of the screen: the
+    /// bar, the search field, the rows and, when some have something for the passage, two headings.
+    static func height(rows: Int, rowHeight: CGFloat = 57, sections: Int = 0) -> CGFloat {
+        rows == 0 ? 360 : EspadaAdaptive.panelBar + 64 + CGFloat(rows) * rowHeight + CGFloat(sections) * 34 + 24
+    }
+
     @State private var search = ""
     @State private var allowScrollJump = false
+    @State private var listHeight: CGFloat = 0
+    @ScaledMetric private var rowHeight: CGFloat = 57
 
     private var useWide: Bool {
         EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
@@ -257,20 +306,39 @@ private struct ModuleVersionPickerSheet: View {
                             }
                         }
                         .listStyle(.plain)
+                        .listSectionSpacing(0)
+                        .contentMargins(.top, 0, for: .scrollContent)
                         .scrollContentBackground(.hidden)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
+                        // Rows scrolled up fade out under the search field; cut straight, the
+                        // first one looked shaved.
+                        .overlay(alignment: .top) {
+                            LinearGradient(
+                                colors: [themes.theme.background, themes.theme.background.opacity(0)],
+                                startPoint: .top, endPoint: .bottom
+                            )
+                            .frame(height: 12)
+                            .allowsHitTesting(false)
+                        }
                         .task {
                             // Jump only after present settles — no opacity hide dance.
                             try? await Task.sleep(nanoseconds: 320_000_000)
                             guard !Task.isCancelled else { return }
                             allowScrollJump = true
-                            jumpToCurrent(proxy)
+                            // (Built anew after a search that found nothing, it stays on its finds.)
+                            if search.isEmpty, !currentShowsFromTheTop { jump(proxy, to: selectedId, anchor: .center) }
                         }
                         .onChange(of: allowScrollJump) { _, ready in
-                            if ready { jumpToCurrent(proxy) }
+                            if ready, !currentShowsFromTheTop { jump(proxy, to: selectedId, anchor: .center) }
                         }
-                        .onChange(of: search) { _, _ in
-                            jumpToCurrent(proxy)
+                        .onChange(of: search) { _, text in
+                            // What a search finds, from the first one; the whole list, as it opened.
+                            if text.isEmpty, !currentShowsFromTheTop {
+                                jump(proxy, to: selectedId, anchor: .center)
+                            } else {
+                                jump(proxy, to: sortedModules.first?.id, anchor: .top)
+                            }
                         }
                     }
                 }
@@ -279,11 +347,12 @@ private struct ModuleVersionPickerSheet: View {
             .background(themes.theme.background.ignoresSafeArea())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
+            .espadaPanelBarStays()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cerrar") { onDismiss() }
                         .fontWeight(.medium)
-                        .foregroundStyle(themes.theme.accent)
+                        .foregroundStyle(themes.theme.accentInk)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     if selectedPath != nil {
@@ -302,38 +371,24 @@ private struct ModuleVersionPickerSheet: View {
         .presentationContentInteraction(.scrolls)
     }
 
-    private func jumpToCurrent(_ proxy: ScrollViewProxy) {
-        guard allowScrollJump,
-              let id = selectedId,
-              sortedModules.contains(where: { $0.id == id }) else { return }
+    /// The chosen version is in sight without scrolling: the list then opens at its beginning.
+    private var currentShowsFromTheTop: Bool {
+        guard let id = selectedId, let place = sortedModules.firstIndex(where: { $0.id == id }) else { return true }
+        let headings: CGFloat = orderedModules.hits.isEmpty ? 0 : (place < orderedModules.hits.count ? 34 : 68)
+        return CGFloat(place + 1) * rowHeight + headings <= listHeight
+    }
+
+    private func jump(_ proxy: ScrollViewProxy, to id: String?, anchor: UnitPoint) {
+        guard allowScrollJump, let id, sortedModules.contains(where: { $0.id == id }) else { return }
         var t = Transaction()
         t.disablesAnimations = true
         withTransaction(t) {
-            proxy.scrollTo(id, anchor: .center)
+            proxy.scrollTo(id, anchor: anchor)
         }
     }
 
     private var searchBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(themes.theme.secondaryText)
-            TextField("Buscar versión…", text: $search)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .foregroundStyle(themes.theme.primaryText)
-            if !search.isEmpty {
-                Button { search = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(themes.theme.secondaryText)
-                }
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
-            Capsule(style: .continuous)
-                .fill(themes.theme.card)
-        )
+        PanelSearchField(text: $search, prompt: kind == .bible ? "Buscar versión…" : "Buscar \(kind.singularTitle.lowercased())…")
     }
 
     private func moduleRow(_ mod: ModuleInfo) -> some View {
@@ -344,9 +399,13 @@ private struct ModuleVersionPickerSheet: View {
             onSelect(mod.path)
         } label: {
             HStack(spacing: 12) {
-                Circle()
-                    .fill(hasData ? Color.green : themes.theme.secondaryText.opacity(0.25))
-                    .frame(width: 8, height: 8)
+                // Only where some module of the list has something for this passage; grey dots
+                // beside every Bible meant nothing.
+                if availability.values.contains(true) {
+                    Circle()
+                        .fill(hasData ? Color.green : .clear)
+                        .frame(width: 8, height: 8)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(mod.displayName)
@@ -365,7 +424,7 @@ private struct ModuleVersionPickerSheet: View {
 
                 if isSelected {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(themes.theme.accent)
+                        .foregroundStyle(themes.theme.accentInk)
                 }
             }
             .padding(.vertical, 4)
@@ -444,6 +503,7 @@ struct ContextBanner: View {
             Button(action: onClear) {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(themes.theme.secondaryText)
+                    .comfortableTaps(square: true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Limpiar selección")

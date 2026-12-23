@@ -715,6 +715,110 @@ those rooms comes from reading the old code's paddings; the old code wasn't run 
 Full suite on a temporary Duo simulator, 2026-12-13, after the second review's fixes: 649 tests, 0 failures, 35 skipped
 (640 before; +8 layout, +1 adaptive).
 
+## Inner display visuals — 2026-12-22
+
+> **On Kevin's Duo** since 2026-12-22 as the regular app: dev Release, bundle version 4 at 17:54 and version 5, with the
+> next section too, at 23:59 (`NO_DEVICE_INSTALL=1 ./build-release.sh`, then `devicectl device install`; 74/74 bitcode).
+> The library's 633 modules, the settings and the highlights were compared both times: unchanged. Built first in the worktree
+> `~/EspadaSwift-visuals` and tried on the phone as a separate app, "Espada Visual"; Kevin then asked for all of
+> it here. Not on TestFlight.
+
+What changed:
+- **Four looks for the open book** (`BookLook`, key `espada.bookLook`; Apariencia → «Vista de lectura» → «Estilo del
+  libro»): Sencillo (as before), Papel, Cristal, Imprenta. Until one is chosen the book opens in Cristal
+  (`BookLook.standard`), the one left on in the separate app when Kevin asked for it here.
+  - They exist only where the two-page book does: the Duo's inner display held sideways. The scrolling list is
+    always plain (`\.bookLook` defaults to `.actual`).
+  - The text keeps its size and its lines per page in all four; only the outer edge differs (`outerClearance`).
+  - `BookPagesLayer` is a view of its own, so a page turn redraws the paper and not every verse.
+- **The open verse is the same `Text` as every other verse.** It was one view per word, so it grew and pushed the
+  page. Now `StudyWordsLayer` lays the taps over the drawn text: `VerseWordMap` finds each token's characters and
+  `Text.LayoutKey` says where they are. Tap a word to study it (a ring marks it), hold for the highlight sheet.
+  - Strong numbers are small and in colour, on a pill in the open verse. A ring and a pill share the space between
+    them and never touch; the stop after a number stands outside its pill.
+- **The Bible list** opens beside its button on the inner display, from its first row unless the version in use is
+  further down. A search shows its matches from the first one.
+- **A panel's keyboard no longer moves the book.** `.ignoresSafeArea(.keyboard)` alone centres content that is taller
+  than the room the keyboard leaves; it needs `.frame(minHeight: 0, maxHeight: .infinity)` right before it.
+- **The highlight sheet** is as tall as its content, with the verse as its title.
+- **With Increase Contrast or Reduce Transparency** the glass controls get the theme's solid background
+  (`EspadaGlass`): the tools were dark icons on dark, or see-through in the dark theme.
+
+Bible text (`ESwordText`, `VerseTokenizer`), all older than this round:
+- **Words went missing.** The rule that drops a grammar code after `</num>:` also ate the next word. In every module
+  on hand a code is glued to the colon (`</num>:NCcSFC`) and a word has a space (`</num>: Sea`). SRV+ lost words in
+  almost every verse and one copy of RVR1960+ in one of six; other copies printed the codes instead.
+- **Footnote letters** printed as words are now raised marks; Jesus' words are red where the module says so in its own way.
+- **The iRV 1960+ interlinear** sets each number before its gloss, the only module that does, so a tapped word opened
+  its neighbour's number. `VerseTokenizer.numbersFirst` detects it from the verse; `VerseToken.gloss` carries the word a
+  number stands for.
+
+**Speed** with the full library (633 modules, `PerformanceProbeTests`): a word tap and a verse tap take what they did
+before this round. An action cannot be compared, so give one only to the view that needs it: the hold action went to
+every verse at first, and SwiftUI set the whole page again on each word tap (+15 ms).
+
+Tests: 743 on temporary Duo simulators, 0 failures, 35 skipped (649 before). New: `BookLookTests`, `EspadaControlsTests`,
+`ReaderRunsTests`, `VerseWordMapTests`, `StudyWordBoxTests`. The text code was also run over 20 whole Bibles against their
+modules, outside the repo. Updating the old app in place was rehearsed with the full library (633 modules).
+
+Open:
+- **Seen only in the simulator so far**: page turns, taps and the glass still need a look on the real inner display.
+- **Comentarios** spends ~40% of the wide height on its header, banner and context card. The other tabs do not follow
+  the book's look yet.
+- **AA-rv1960+** still prints some grammar codes.
+- **Closing the app during a long layout:** a log from 2026-12-19 shows iOS ending it after 5 s, the main thread busy
+  setting one very long text (a dictionary or lexicon entry is the likely one).
+
+### Going to a chapter or a verse, and glass pickers — 2026-12-22 (evening)
+
+Kevin asked for a shorter way to another verse or chapter of the book in hand, and for glass on the three pickers.
+
+- **The passage button is three buttons in one capsule** (`PassageControl`): book, chapter, verse. The book opens
+  `PassagePickerView`; the other two open `NumberPanel`, the numbers of this book or this chapter. In a book of one
+  chapter the chapter opens the verses. The button drops to abbreviations and smaller type before any part is cut.
+- **Choosing the number already marked goes back to it.** Nothing of the place changes then, so `StudySession.placeAsked`
+  goes up and the page follows that. `goTo(verse:)` is for a number chosen in a panel; `selectVerse` is also a tap on
+  the text, which must not move under the finger.
+- **The list jumps, it does not glide, to a verse that is not on screen** (`scrollToVerse`). An animated `scrollTo` over
+  rows a `LazyVStack` has not laid out yet stayed put about one time in four, or stopped 118 pt past the beginning (an
+  empty gap over the title). 24 jumps each way: gliding failed often; no glide, 23 of 24; stopping a flick first
+  (`stopScrollingAndZooming`, through the `EnclosingScrollView` probe) and no glide, 48 of 48.
+- **The pickers are the system's own glass** (`espadaGlassPanel`): they paint nothing, because a painted screen or a
+  `presentationBackground` hides it. Choices are `espadaGlassChoice`. Solid with Reduce Transparency, Increase Contrast
+  or High Contrast. iOS paints a sheet as tall as the screen plain white or black in place of glass, so there the panel
+  puts the theme's paper (`sheetFillsTheScreen`).
+- **Sheets, measured:** the content is laid out once at the whole window's size, without safe areas, before the sheet
+  exists: measure only once `safeAreaInsets.top > 0`. On a phone held sideways a sheet is as wide as its content's
+  *ideal* width, and a list has none: give it one or it turns into a strip (`EspadaPopoverFrame`).
+- **A panel's bar stays** (`espadaPanelBarStays`): iOS 27 hides the bar of whatever scrolls, and «Cerrar» went with it.
+  A `List` then opens a 22 pt gap over its first section; the modifier takes that away too.
+- **A list's pinned title** (`espadaPinnedTitle`): iOS puts a paler band of its own behind it, from edge to edge, and
+  `.listRowBackground` does not change it. The title carries its own background past both edges. Behind such a list
+  the page is one flat colour: over Warm Paper's washes the title stood out as a band.
+- **Sizes, measured on the closed Duo:** the pickers' sheet is 500 pt (at 520 it cut the bar with its button in half),
+  the panel beside a tool 368 × 524. The three parts of the button reach at least 44 pt each (`PartHitArea`).
+- **System colours vanish on a glass sheet that we paint** (`.primary`, `.secondary`: «Sin coincidencias» was there and
+  could not be seen). Use the theme's.
+- **The reader's place** survives folding and turning (`BookReaderState`, the list's top verse a moment before the
+  window changed), and a verse from Recientes in another chapter opens at that verse.
+- **Panels open beside their button** on the inner display: Recientes, Referencias, Léxico's verses, a held verse.
+- **The search of the books** finds «exodo», «1juan», «ts», «jn» (all of John's), looks in both Testaments, says when
+  there is none, and leaves with its keyboard. A book of one chapter opens at once.
+- **«Buscar» puts the keyboard away** beside the index column too (Diccionarios, Léxicos): on the open Duo it stayed over
+  the entry just looked up.
+- **A number without Spanish** («•» in the interlinears) no longer takes the word of another place in the verse that has
+  the same number: `applyStrongResolve` keeps only the hits that stand for the tapped one.
+
+Tests: 792 on temporary Duo simulators, 0 failures, 35 skipped. A test that looks a word up or turns a page runs inside
+`keepingSettings`, or the next ones open with that word. GRDB is pinned per folder (`Package.resolved` is not in git): a
+new worktree may resolve a newer one, so the last full run belongs in the folder that builds the app.
+
+Open:
+- **Not seen on the real phone by the one who built it:** the panel beside the tool rail is 368 pt wide against the
+  378 pt measured there, and 524 pt tall; the three parts of the button have only met a simulated finger; how smoothly
+  Salmo 119's 176 glass circles scroll.
+- **iPad:** Referencias still opens as a centred window, and Recientes is a tall panel even for one verse.
+
 ---
 
 ## Known issues / gotchas

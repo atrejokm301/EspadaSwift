@@ -17,16 +17,18 @@ struct BookToolRail: View {
     let book: BookReaderState
     @AppStorage(BookLayoutPolicy.enabledKey) private var bookLayoutEnabled = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @AppStorage(BookLook.storageKey) private var look = BookLook.standard
 
-    @State private var showPassagePicker = false
     @State private var showThemePicker = false
 
     /// Room the rail takes at the left edge: as much as the tab rail takes at the right.
     static let width: CGFloat = 84
     /// Width of the rail's column of buttons.
     static let columnWidth: CGFloat = 60
-    /// The book-and-chapter and Bible buttons: circles like the rest, a size up so «Mt» over
-    /// «23», or «RV60a», reads at a glance.
+    /// The Bible's circle and the parts of the passage button: a size up from the rest, so
+    /// «RV60a» or «v150» reads at a glance.
     static let textCircle: CGFloat = 48
     /// Where each button takes taps: across the rail and the page edge beside it (0 to 92 pt,
     /// centred on the column), and halfway into the 10 pt gap to the next button. A tap that
@@ -40,12 +42,12 @@ struct BookToolRail: View {
 
     var body: some View {
         VStack(spacing: 18) {
+            PassageControl(axis: .vertical)
             VStack(spacing: 10) {
-                passageButton
                 // `.leading`: the arrow on the popover's leading edge, so it opens to the
                 // right of the rail with the screen's full height (checked on the simulator).
                 RecentVersesMenu(arrowEdge: .leading)
-                CrossReferenceMenuButton(isPresented: $showCrossReferences)
+                CrossReferenceMenuButton(isPresented: $showCrossReferences, arrowEdge: .leading)
             }
             VStack(spacing: 10) {
                 ModulePickerMenu(
@@ -53,7 +55,8 @@ struct BookToolRail: View {
                     kind: .bible,
                     modules: store.modules(of: .bible),
                     selectedPath: session.activeBiblePath,
-                    compact: true
+                    compact: true,
+                    arrowEdge: .leading
                 ) { path in
                     session.setActiveModule(path: path, kind: .bible)
                 }
@@ -78,7 +81,7 @@ struct BookToolRail: View {
             }
             // Page turns, like a tap on a page's outer edge: they were chapter buttons, and
             // the reader took them for page arrows (Kevin, 2026-12-06). At a chapter's edge they
-            // go on into the next or previous chapter; the passage button jumps chapters.
+            // go on into the next or previous chapter; the passage button goes to any other.
             VStack(spacing: 10) {
                 GlassIconPill(systemName: "chevron.left", label: "Página anterior") {
                     book.turnPage(.previous, session: session, reduceMotion: reduceMotion)
@@ -89,6 +92,22 @@ struct BookToolRail: View {
             }
         }
         .frame(width: Self.columnWidth)
+        // In glass, one capsule holds the tools, as the tab rail across from it holds the tabs;
+        // the buttons lose their own glass (glass on glass turns to mud).
+        .environment(\.espadaBareToolButtons, look == .cristal)
+        .padding(.vertical, look == .cristal ? 8 : 0)
+        .background {
+            if look == .cristal {
+                let capsule = Capsule(style: .continuous)
+                if reduceTransparency || contrast == .increased {
+                    capsule.fill(themes.theme.card).strokeBorder(themes.theme.hairline, lineWidth: 1)
+                } else {
+                    capsule.fill(.clear)
+                        .glassEffect(themes.theme.liquidGlass(for: .chrome), in: capsule)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
         .environment(\.espadaToolHitArea, Self.hitArea)
         .background {
             // The gaps between the groups: a tap there lands here, not on the page edge
@@ -106,40 +125,6 @@ struct BookToolRail: View {
         .accessibilityLabel("Herramientas")
     }
 
-    private var passageButton: some View {
-        Button {
-            showPassagePicker = true
-        } label: {
-            VStack(spacing: -1) {
-                Text(bookAbbreviation)
-                    .font(.subheadline.weight(.bold))
-                Text("\(session.chapter)")
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.6)
-            .foregroundStyle(themes.theme.background)
-            .padding(.horizontal, 5)
-            .frame(width: Self.textCircle, height: Self.textCircle)
-            .background(Circle().fill(themes.theme.primaryText))
-            .contentShape(Self.hitArea)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Elegir libro y capítulo: \(BibleBooks.name(for: session.book)) \(session.chapter)")
-        // `.leading`: opens to the right of the rail, over the left page.
-        .popover(isPresented: $showPassagePicker, arrowEdge: .leading) {
-            PassagePickerView(
-                selectedBook: session.book,
-                selectedChapter: session.chapter
-            ) { book, chapter in
-                session.goTo(book: book, chapter: chapter, verse: 1)
-            }
-            .espadaPassagePopoverFrame(wide: useWide)
-            .presentationCompactAdaptation(.sheet)
-        }
-    }
-
     private var themeButton: some View {
         GlassIconPill(systemName: "paintpalette.fill", label: "Temas") {
             showThemePicker = true
@@ -150,15 +135,10 @@ struct BookToolRail: View {
                 .presentationCompactAdaptation(.sheet)
         }
     }
-
-    /// «Mt»: the book's abbreviation, so every book fits the circle (the chapter goes under it).
-    private var bookAbbreviation: String {
-        BibleBooks.book(number: session.book)?.abbreviation ?? BibleBooks.name(for: session.book)
-    }
 }
 
-/// Where a round tool button takes taps: its circle, unless a container widens it (the book's
-/// tool rail, `BookToolRail.hitArea`) to a rectangle centred on the button.
+/// Where a round tool button takes taps: a rectangle centred on it, past its circle. The book's
+/// tool rail widens it further (`BookToolRail.hitArea`).
 struct ToolHitArea: Shape {
     /// The width to take taps across; nil: the circle only.
     var width: CGFloat?
@@ -173,8 +153,11 @@ struct ToolHitArea: Shape {
 }
 
 extension EnvironmentValues {
-    /// Set by the book's tool rail for its buttons (see `ToolHitArea`).
-    @Entry var espadaToolHitArea = ToolHitArea(width: nil)
+    /// Where a tool button takes taps. In the bar over the text the 38 pt circles stand 8 pt
+    /// apart: each reaches halfway to the next. The book's tool rail sets its own.
+    @Entry var espadaToolHitArea = ToolHitArea(width: 46, gap: 4)
+    /// The round tool buttons stand on glass already: they draw none of their own.
+    @Entry var espadaBareToolButtons = false
 }
 
 /// A round tool button: frosted glass, or filled while its mode is on (study, the book).
@@ -192,6 +175,7 @@ struct GlassIconPill: View {
             if emphasized {
                 Image(systemName: systemName)
                     .font(.body.weight(.semibold))
+                    .fitsFixedCircle()
                     .foregroundStyle(themes.theme.background)
                     .frame(width: 38, height: 38)
                     .background(Circle().fill(themes.theme.primaryText))
@@ -199,6 +183,7 @@ struct GlassIconPill: View {
             } else {
                 Image(systemName: systemName)
                     .font(.body.weight(.semibold))
+                    .fitsFixedCircle()
                     .foregroundStyle(themes.theme.primaryText)
                     .frame(width: 38, height: 38)
                     .contentShape(hitArea)
@@ -207,5 +192,6 @@ struct GlassIconPill: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: systemName) }
     }
 }

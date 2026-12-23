@@ -9,8 +9,19 @@ struct ConcordanceSheet: View {
     @Environment(StudySession.self) private var session
     @Environment(ThemeManager.self) private var themes
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.espadaWideWindow) private var wideWindow
+    /// A row of references, at the reader's text size.
+    @ScaledMetric(relativeTo: .footnote) private var rowHeight: CGFloat = 34
 
     let code: String
+
+    /// As tall as its verses, about, in the panel under the button: each book's name, its verses
+    /// (five to a row) and the room between two books.
+    private func panelHeight(hits: [Int]) -> CGFloat {
+        guard !hits.isEmpty else { return 300 }
+        let books = hits.reduce(0) { $0 + CGFloat(($1 + 4) / 5) * rowHeight + 64 }
+        return EspadaAdaptive.panelBar + 34 + books + CGFloat(hits.count - 1) * 24
+    }
 
     /// Passages bucketed by book, in canonical order.
     private var grouped: [(book: Int, name: String, hits: [StrongIndex.Occurrence])] {
@@ -27,6 +38,7 @@ struct ConcordanceSheet: View {
     }
 
     var body: some View {
+        let grouped = grouped
         NavigationStack {
             Group {
                 if session.concordanceVerses.isEmpty {
@@ -47,7 +59,7 @@ struct ConcordanceSheet: View {
                                         } label: {
                                             Text("\(hit.chapter):\(hit.verse)")
                                                 .font(themes.footnoteFont.weight(.semibold))
-                                                .foregroundStyle(themes.theme.accent)
+                                                .foregroundStyle(themes.theme.accentInk)
                                                 .padding(.horizontal, 9)
                                                 .padding(.vertical, 5)
                                                 .background(
@@ -68,8 +80,9 @@ struct ConcordanceSheet: View {
                                         .font(.caption2)
                                         .foregroundStyle(themes.theme.secondaryText)
                                 }
+                                .espadaPinnedTitle(over: themes.theme.background)
                             }
-                            .listRowBackground(themes.theme.card.opacity(0.7))
+                            .listRowBackground(Color.clear)
                         }
                     }
                     .listStyle(.plain)
@@ -77,9 +90,15 @@ struct ConcordanceSheet: View {
                     .espadaProMotionScroll()
                 }
             }
+            // One flat page, as in the other lists: over Warm Paper's washes the titles' own
+            // background stood out as a band.
+            .background(themes.theme.background.ignoresSafeArea())
             .espadaThemedScreen()
             .navigationTitle(code)
             .navigationBarTitleDisplayMode(.inline)
+            .espadaPanelBarStays()
+            .toolbarBackground(themes.theme.background, for: .navigationBar)
+            .toolbarColorScheme(themes.theme.preferredColorScheme, for: .navigationBar)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if session.concordanceTotal > 0 {
                     Text(summary)
@@ -88,16 +107,18 @@ struct ConcordanceSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 8)
-                        .espadaGlassBanner()
+                        .background(themes.theme.background, ignoresSafeAreaEdges: .horizontal)
                 }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cerrar") { dismiss() }
-                        .foregroundStyle(themes.theme.accent)
+                        .fontWeight(.medium)
+                        .foregroundStyle(themes.theme.accentInk)
                 }
             }
         }
+        .espadaPassagePopoverFrame(wide: EspadaAdaptive.opensBeside(wideWindow: wideWindow), height: panelHeight(hits: grouped.map(\.hits.count)))
     }
 
     private var summary: String {

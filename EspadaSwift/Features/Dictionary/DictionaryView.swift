@@ -62,14 +62,14 @@ struct DictionaryView: View {
                             // with the bar's own text when the session writes a word into it
                             // (measured: a module switch mid-lookup re-sent «Fe»), so only a
                             // real change counts.
-                            TextField("Palabra / tema…", text: Binding(
+                            TextField("Palabra o tema", text: Binding(
                                 get: { query },
                                 set: { new in
                                     let typed = new != query
                                     query = new
                                     if typed { beginLookup() }
                                 }
-                            ))
+                            ), prompt: themes.theme.prompt("Palabra / tema…"))
                                 .foregroundStyle(themes.theme.primaryText)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
@@ -77,14 +77,11 @@ struct DictionaryView: View {
                                 .submitLabel(.search)
                                 .onSubmit { submitSearch() }
                             if !query.isEmpty {
-                                Button {
+                                ClearFieldButton {
                                     query = ""
                                     // While looking a word up, ⓧ only clears what was typed:
                                     // the article underneath stays for Cancelar.
                                     if !lookingUp { session.clearSelection() }
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(themes.theme.secondaryText)
                                 }
                             }
                         }
@@ -92,9 +89,7 @@ struct DictionaryView: View {
                         Button("Buscar") {
                             submitSearch()
                         }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
+                        .buttonStyle(.espadaSolidSmall)
                         if lookingUp {
                             LookupCancelButton {
                                 leaveLookup()
@@ -195,6 +190,7 @@ struct DictionaryView: View {
                 Rectangle()
                     .fill(themes.theme.hairline)
                     .frame(width: 0.5)
+                    .ignoresSafeArea(edges: .bottom)
                 articlePane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -240,6 +236,8 @@ struct DictionaryView: View {
     /// Return / «Buscar» (`TopicIndexBrowser.dictionarySubmitRow`).
     private func submitSearch() {
         leaveLookup()
+        // Beside the index too: on the open Duo the keyboard stayed over the article.
+        fieldFocused = false
         if let row = browser.dictionarySubmitRow(query, path: session.activeDictionaryPath) {
             browser.open(row, path: session.activeDictionaryPath, store: store)
             return
@@ -309,7 +307,7 @@ struct DictionaryView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(themes.theme.accent.opacity(0.15), in: Capsule())
-                        .foregroundStyle(themes.theme.accent)
+                        .foregroundStyle(themes.theme.accentInk)
                         .fixedSize()
                         .accessibilityLabel("Artículo del concepto, hallado por el número Strong \(code)")
                 }

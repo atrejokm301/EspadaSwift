@@ -136,6 +136,43 @@ enum AppTheme: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
+    /// The accent as small text needs it, dark enough to read on the page, on a card and on the
+    /// selection (AA, 4.5:1). `accent` itself is made for icons, fills and strokes: on its own
+    /// page it is 3.2:1 in Pastel Yellow and 4.0:1 in Muted Lila.
+    var accentInk: Color {
+        switch self {
+        case .trueDark: return Color(red: 0.50, green: 0.66, blue: 1.0)
+        case .plainWhite: return Color(red: 0.01, green: 0.35, blue: 0.77)
+        case .warmPaper: return Color(red: 0.49, green: 0.32, blue: 0.17)
+        case .highContrast: return Color(red: 0.0, green: 0.30, blue: 0.85)
+        case .pastelGreen: return Color(red: 0.12, green: 0.42, blue: 0.26)
+        case .pastelYellow: return Color(red: 0.49, green: 0.34, blue: 0.05)
+        case .lightBlue: return Color(red: 0.08, green: 0.34, blue: 0.69)
+        case .pastelRose: return Color(red: 0.63, green: 0.20, blue: 0.30)
+        case .mutedLila: return Color(red: 0.41, green: 0.30, blue: 0.54)
+        }
+    }
+
+    /// `accentInk` on a button that stands on a panel of glass («Cerrar»). Glass on glass is
+    /// lighter than the page: in True Dark the accent was 3.3:1 there.
+    var accentInkOnGlass: Color {
+        self == .trueDark ? Color(red: 0.84, green: 0.90, blue: 1.0) : accentInk
+    }
+
+    /// A solid accent button or chosen pill, and the ink on it. White on the plain accent is
+    /// 2.3:1 in True Dark and 3.7:1 in Pastel Yellow.
+    var accentFill: Color {
+        self == .pastelYellow ? Color(red: 0.58, green: 0.40, blue: 0.04) : accent
+    }
+
+    var onAccent: Color {
+        self == .trueDark ? Color(red: 0.04, green: 0.07, blue: 0.16) : .white
+    }
+
+    /// A verse's number and footnote letters while the verse stands on a fill (selected or
+    /// highlighted): `secondaryText`, made for the bare page, is 4.1:1 there in Muted Lila.
+    var secondaryInkOnFill: Color { primaryText.opacity(0.8) }
+
     var selectionFill: Color {
         accent.opacity(preferredColorScheme == .dark ? 0.26 : 0.14)
     }
@@ -301,7 +338,7 @@ final class ThemeManager {
 
     private func applySystemChromeUnlocked() {
         let fg = theme.uiPrimaryText
-        let accentUI = UIColor(theme.accent)
+        let accentUI = UIColor(theme.accentInk)
         let muted = theme.preferredColorScheme == .dark
             ? UIColor(white: 0.55, alpha: 1)
             : UIColor(white: 0.45, alpha: 1)
@@ -373,6 +410,16 @@ extension View {
         modifier(EspadaThemedScreenModifier())
     }
 
+    /// The screen of a panel that is glass (the book, chapter and verse pickers; Kevin,
+    /// 2026-12-22). It paints nothing: the glass is the system's own, arrow included, and shows
+    /// only where neither the screen nor `presentationBackground` covers it. Solid for a reader
+    /// who asks for no transparency or for more contrast; and as a sheet as tall as the screen,
+    /// where iOS puts plain white, or black, in place of its glass. `height`: what it asks a
+    /// sheet for.
+    func espadaGlassPanel(height: CGFloat) -> some View {
+        modifier(EspadaGlassPanelModifier(height: height))
+    }
+
     /// Liquid Glass sheet: refracts the reading surface behind the modal.
     func espadaFrostedSheet() -> some View {
         modifier(EspadaFrostedSheetModifier())
@@ -442,6 +489,43 @@ private struct EspadaThemedScreenModifier: ViewModifier {
     }
 }
 
+private struct EspadaGlassPanelModifier: ViewModifier {
+    @Environment(ThemeManager.self) private var themes
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    /// Beside its control it is a popover, and those are glass at any height.
+    @Environment(\.espadaWideWindow) private var wideWindow
+
+    let height: CGFloat
+    @State private var fillsTheScreen = false
+
+    private var isSolid: Bool {
+        themes.theme.panelsAreSolid(reduceTransparency: reduceTransparency, contrast: contrast)
+            || (fillsTheScreen && !wideWindow)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                themes.theme.background
+                    .opacity(isSolid ? 1 : 0)
+                    .ignoresSafeArea()
+                    .animation(.easeOut(duration: 0.2), value: isSolid)
+            }
+            // The whole sheet: its bar, and the keyboard's room, are in the safe areas.
+            .onGeometryChange(for: Bool.self) { [height] proxy in
+                let insets = proxy.safeAreaInsets
+                return EspadaAdaptive.sheetFillsTheScreen(asked: height, given: proxy.size.height + insets.top + insets.bottom)
+            } action: { fills in
+                fillsTheScreen = fills
+            }
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbarColorScheme(themes.theme.preferredColorScheme, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
+            .espadaPanelBarStays()
+    }
+}
+
 private struct EspadaFrostedSheetModifier: ViewModifier {
     @Environment(ThemeManager.self) private var themes
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -506,15 +590,29 @@ enum HighlightColor: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    /// Soft pastel wash behind verse text (not neon system colors).
-    var color: Color {
-        pastel.opacity(0.55)
+    /// The wash behind a verse: a soft pastel, and at night the same hue deep enough for light
+    /// ink. Over black the pastel came out a mid grey: 3.4:1 under the verse's words and 1.3:1
+    /// under red letters, so a highlighted saying of Jesus all but vanished.
+    func wash(on theme: AppTheme) -> Color {
+        theme.usesDarkChrome ? night : pastel.opacity(0.55)
     }
 
     /// Picker swatch — full pastel, no extra opacity.
     var swatch: Color { pastel }
 
-    /// Pastel base RGB (0…1), tuned for light + dark reading themes.
+    /// Each hue as dark as red letters on it need (AA, 4.5:1).
+    private var night: Color {
+        switch self {
+        case .yellow: return Color(red: 0.23, green: 0.18, blue: 0.015)
+        case .green: return Color(red: 0.03, green: 0.215, blue: 0.115)
+        case .blue: return Color(red: 0.03, green: 0.165, blue: 0.335)
+        case .pink: return Color(red: 0.345, green: 0.065, blue: 0.205)
+        case .orange: return Color(red: 0.325, green: 0.125, blue: 0.03)
+        case .purple: return Color(red: 0.215, green: 0.115, blue: 0.375)
+        }
+    }
+
+    /// Pastel base RGB (0…1): the light themes' wash and the picker's swatches.
     private var pastel: Color {
         switch self {
         // Butter cream

@@ -116,6 +116,26 @@ enum ScriptText {
         return script * 2 >= letters // ≥50% Hebrew/Greek letters
     }
 
+    /// Hebrew letters with no word of another script among them, as a Hebrew Bible's verse: the
+    /// one text here that runs from the right. A Strong number or a note's letter is no word.
+    static func isHebrewAlone(_ parts: some Sequence<String>) -> Bool {
+        var hebrew = false
+        for part in parts {
+            var others = 0
+            for scalar in part.unicodeScalars {
+                switch scalar.value {
+                case 0x0590...0x05FF, 0xFB1D...0xFB4F:
+                    hebrew = true
+                    others = 0
+                default:
+                    others = scalar.properties.isAlphabetic ? others + 1 : 0
+                    if others == 2 { return false }
+                }
+            }
+        }
+        return hebrew
+    }
+
     /// Apply Libertinus Serif to Hebrew/Greek runs; `latin` elsewhere.
     static func attributed(
         _ text: String,
@@ -158,5 +178,14 @@ enum ScriptText {
             i = j
         }
         return out
+    }
+}
+
+extension View {
+    /// Spanish reads from the left, also when a Hebrew word opens it. The system goes by a
+    /// paragraph's first letter: the interlinear's Old Testament and the lexicon's Hebrew entries
+    /// stood from the right, the full stop at the start of their last line.
+    func readingDirection(of parts: some Sequence<String>) -> some View {
+        writingDirection(strategy: ScriptText.isHebrewAlone(parts) ? .contentBased : .layoutBased)
     }
 }

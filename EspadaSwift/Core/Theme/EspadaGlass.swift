@@ -61,6 +61,12 @@ extension AppTheme {
         return background.opacity(opacity)
     }
 
+    /// No glass panels, and no glass on them, for a reader who asks for a solid screen: with
+    /// Reduce Transparency, with Increase Contrast, or with the High Contrast theme.
+    func panelsAreSolid(reduceTransparency: Bool, contrast: ColorSchemeContrast) -> Bool {
+        reduceTransparency || contrast == .increased || self == .highContrast
+    }
+
     /// UIKit Liquid Glass for system nav / tab appearances (`UIGlassEffect`).
     func uiGlassEffect(for style: EspadaGlassStyle, interactive: Bool = false) -> UIGlassEffect {
         let effectStyle: UIGlassEffect.Style
@@ -252,16 +258,6 @@ struct EspadaGlassBackground: View {
 // MARK: - View modifiers
 
 extension View {
-    /// Full-width chrome strip (Bible tools, module toolbars). True Liquid Glass.
-    func espadaGlassChromeBar() -> some View {
-        modifier(EspadaGlassChromeBarModifier())
-    }
-
-    /// Alias kept for call sites that said "banner".
-    func espadaGlassBanner() -> some View {
-        espadaGlassChromeBar()
-    }
-
     /// The study tabs' header (Diccionarios, Léxicos, Comentarios): one solid band, edge to
     /// edge, from the window's top to a hairline under the controls. The text scrolling under
     /// it never shows through it, nor above it with the title bar gone. (It was two stacked
@@ -289,44 +285,44 @@ extension View {
         modifier(EspadaGlassChipModifier(shape: shape, liquid: liquid))
     }
 
+    /// A choice on a panel of glass (`espadaGlassPanel`): glass like the panel's own «Cerrar», or
+    /// the accent's solid colour while it is the one chosen. Many of them go in one
+    /// `GlassEffectContainer`, which draws them in one pass.
+    /// `isField`: a place to write. In True Dark it is darker than the panel, or its hint does
+    /// not read there (2.8:1).
+    func espadaGlassChoice(_ shape: some InsettableShape, selected: Bool = false, isField: Bool = false) -> some View {
+        modifier(EspadaGlassChoiceModifier(shape: shape, selected: selected, isField: isField))
+    }
+
     /// Apply system-matching glass button style when Liquid Glass is allowed.
     func espadaGlassButtonStyle() -> some View {
         modifier(EspadaGlassButtonStyleModifier())
     }
 }
 
-private struct EspadaGlassChromeBarModifier: ViewModifier {
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+private struct EspadaGlassChoiceModifier<S: InsettableShape>: ViewModifier {
     @Environment(ThemeManager.self) private var themes
-    @Environment(\.espadaWideWindow) private var wideWindow
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
-    private var isWide: Bool {
-        EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
-    }
+    let shape: S
+    let selected: Bool
+    let isField: Bool
 
     func body(content: Content) -> some View {
         let theme = themes.theme
-        // Single Liquid Glass layer — refracts verse text scrolling under the strip.
+        let solid = theme.panelsAreSolid(reduceTransparency: reduceTransparency, contrast: contrast)
+        let glass: Glass = isField && theme.usesDarkChrome ? .regular.tint(theme.background.opacity(0.5)) : .regular
         content
-            .frame(maxWidth: .infinity)
-            .background {
-                Group {
-                    if reduceTransparency {
-                        Rectangle()
-                            .fill(theme.background.opacity(theme.glassTintOpacity(for: .chrome, wide: isWide) + 0.3))
-                    } else if isWide {
-                        LiquidGlassEffectView(
-                            style: .chrome,
-                            tint: UIColor(theme.liquidGlassTintColor(for: .chrome))
-                        )
-                    } else {
-                        Color.clear
-                            .glassEffect(theme.liquidGlass(for: .chrome), in: Rectangle())
-                    }
-                }
-                .ignoresSafeArea(edges: isWide ? .horizontal : [])
-            }
+            .background(selected ? theme.accentFill : solid ? theme.card : Color.clear, in: shape)
+            .overlay(shape.strokeBorder(edge(theme, solid: solid), lineWidth: 1))
+            .glassEffect(selected || solid ? .identity : glass, in: shape)
+    }
+
+    /// With more contrast as clear as the tools' own: a hairline showed less than the glass's rim.
+    private func edge(_ theme: AppTheme, solid: Bool) -> Color {
+        guard solid, !selected else { return .clear }
+        return contrast == .increased ? theme.secondaryText : theme.hairline
     }
 }
 
@@ -390,6 +386,8 @@ private struct EspadaStudyCardModifier: ViewModifier {
 private struct EspadaGlassChipModifier<S: Shape>: ViewModifier {
     @Environment(ThemeManager.self) private var themes
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.espadaBareToolButtons) private var bare
+    @Environment(\.colorSchemeContrast) private var contrast
     let shape: S
     /// When true, use `.glassEffect` (non-interactive). Default solid lift for controls.
     var liquid: Bool = false
@@ -399,7 +397,10 @@ private struct EspadaGlassChipModifier<S: Shape>: ViewModifier {
         // Never apply `.glassEffect` *on* the interactive content itself — that steals
         // Button hits and breaks popovers (Recientes / CR / chapter controls).
         // Glass lives in a non-hit-testable background; the label keeps the taps.
-        if liquid, !reduceTransparency {
+        if liquid, bare {
+            content
+        } else if liquid, !reduceTransparency, contrast == .standard {
+            // With Increase Contrast on, iOS turns this clear glass dark, under dark icons.
             content
                 .background {
                     shape
@@ -420,7 +421,15 @@ private struct EspadaGlassChipModifier<S: Shape>: ViewModifier {
                             : theme.card
                     )
                 )
-                .overlay(shape.stroke(theme.hairline.opacity(0.9), lineWidth: 0.5))
+                // Where it stands in for glass it floats over the page: the dark theme's film
+                // alone let the verses show through its icon.
+                .background { if liquid { shape.fill(theme.background) } }
+                .overlay(
+                    shape.stroke(
+                        contrast == .increased ? theme.secondaryText : theme.hairline.opacity(0.9),
+                        lineWidth: contrast == .increased ? 1 : 0.5
+                    )
+                )
         }
     }
 }

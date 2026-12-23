@@ -86,7 +86,7 @@ struct CommentaryView: View {
         } label: {
             Text(title)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(isOn.wrappedValue ? themes.theme.accent : themes.theme.secondaryText)
+                .foregroundStyle(isOn.wrappedValue ? themes.theme.accentInk : themes.theme.secondaryText)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(
@@ -94,8 +94,21 @@ struct CommentaryView: View {
                     in: Capsule()
                 )
                 .overlay(Capsule().strokeBorder(themes.theme.secondaryText.opacity(0.12), lineWidth: 1))
+                .comfortableTaps(sides: 4)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
+    }
+
+    /// What a note is about, in words: «Versículo 1», «Versículos 1–4», «Capítulo 8», «Libro».
+    static func heading(for entry: StudyEntry) -> String {
+        let label = entry.label
+        if label.hasPrefix("v.") {
+            let verses = label.dropFirst(2)
+            return (verses.contains("–") ? "Versículos " : "Versículo ") + verses
+        }
+        if label.hasPrefix("Cap. ") { return "Capítulo " + label.dropFirst(5) }
+        return entry.scope == "verse" ? "Pasaje " + label : label
     }
 
     @ViewBuilder
@@ -127,17 +140,10 @@ struct CommentaryView: View {
                 }
                 ForEach(session.commentaryEntries) { entry in
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(entry.label)
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(themes.theme.secondaryText)
-                            Text(entry.scope.uppercased())
-                                .font(.caption2)
-                                .foregroundStyle(themes.theme.secondaryText)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(themes.theme.card.opacity(0.9), in: Capsule())
-                        }
+                        Text(Self.heading(for: entry))
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(themes.theme.secondaryText)
+                            .accessibilityAddTraits(.isHeader)
                         // Tappable Strong numbers + Bible refs inside commentary; a combined
                         // commentary's note is drawn one author at a time, under their title.
                         StudySectionsText(plain: entry.plain, sections: entry.sections)

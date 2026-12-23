@@ -1,3 +1,4 @@
+import GRDB
 import SwiftUI
 import XCTest
 @testable import Espada
@@ -192,12 +193,78 @@ final class BookSpreadRenderTests: XCTestCase {
             let rail = Int(BookToolRail.width)
             let text = before.changes(to: after, x: rail..<width, y: textTop..<height)
             XCTAssertEqual(text.count, 0, "the banner covers no text, and the pages keep their cut: \(text.description)")
-            // A rail moved even a point changes thousands of pixels; its Liquid Glass circles
-            // redraw a few of their own (21 on the simulator) whenever the screen changes.
+            // Moved by a single point, the rail changes 9,516 pixels. Its Liquid Glass redraws a
+            // few of its own whenever the screen changes: 21 in plain circles, 233 in Cristal's
+            // one tall capsule (simulator).
             let railChanges = before.changes(to: after, x: 0..<rail, y: 0..<height)
-            XCTAssertLessThan(railChanges.count, 200, "the tool rail stays put: \(railChanges.description)")
+            XCTAssertLessThan(railChanges.count, 1_000, "the tool rail stays put: \(railChanges.description)")
             XCTAssertGreaterThan(before.changes(to: after, x: rail..<width, y: 0..<textTop).count, 0,
                                  "the banner shows, above the text")
+        }
+    }
+
+    func test_wordTap_setsOnlyItsOwnVerseAgain_inTheBookAndTheList() throws {
+        // An action cannot be compared, so the hold action, given to every verse, had the whole
+        // page set again for one word: 15 ms of each tap.
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                defer { RedLetterText.onSet = nil }
+                for book in [true, false] {
+                    UserDefaults.standard.set(book, forKey: BookLayoutPolicy.enabledKey)
+                    let screen = try hostBibleScreen(Self.placeholderChapter(verses: 12, words: 8...14), themes: themes)
+                    defer { close(screen.window) }
+                    spin(seconds: 2.5)
+                    screen.session.selectVerse(2)
+                    spin(seconds: 1.2)
+                    let words = screen.session.selectedVerseTokens.filter(\.isTappableWord)
+                    XCTAssertGreaterThan(words.count, 3, "verse 2 is not open")
+
+                    var set: [Int] = []
+                    RedLetterText.onSet = { if let verse = $0 { set.append(verse) } }
+                    screen.session.tapWord(words[1], verseNumber: 2)
+                    spin(seconds: 1.2)
+                    RedLetterText.onSet = nil
+                    XCTAssertTrue(screen.session.isStudied(words[1]), "the word was not taken")
+                    XCTAssertEqual(Set(set).subtracting([2]).sorted(), [], "\(book ? "book" : "list"): set again for a word of verse 2")
+                }
+            }
+        }
+    }
+
+    func test_bibleScreen_bookView_staysPut_whenAPanelRaisesTheKeyboard() throws {
+        // The search of the Bible list raises it, in a panel over the book: the pages and the
+        // tools slid up behind the panel.
+        try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+            let defaults = UserDefaults.standard
+            let savedChoice = defaults.object(forKey: BookLayoutPolicy.enabledKey)
+            defer {
+                if let savedChoice { defaults.set(savedChoice, forKey: BookLayoutPolicy.enabledKey) } else { defaults.removeObject(forKey: BookLayoutPolicy.enabledKey) }
+            }
+            defaults.set(true, forKey: BookLayoutPolicy.enabledKey)
+            let screen = try hostBibleScreen(Self.placeholderChapter(verses: 30, words: 6...40), themes: themes)
+            defer { close(screen.window) }
+            spin(seconds: 3)
+            screen.window.makeKey()
+            let before = try pixels(screen.window)
+            // The simulator's own keyboard, raised by a field that is not the book's.
+            final class Shown { var frame = CGRect.zero }
+            let shown = Shown()
+            let watch = NotificationCenter.default.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main) { note in
+                shown.frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect ?? .zero
+            }
+            defer { NotificationCenter.default.removeObserver(watch) }
+            let field = UITextField(frame: CGRect(x: 100, y: 20, width: 1, height: 1))
+            screen.window.addSubview(field)
+            XCTAssertTrue(field.becomeFirstResponder())
+            spin(seconds: 4) { shown.frame.height > 0 }
+            defer { field.resignFirstResponder() }
+            guard shown.frame.height > 150 else { throw XCTSkip("the simulator shows no keyboard: \(shown.frame)") }
+            spin(seconds: 1)
+            let after = try pixels(screen.window)
+            try saveSnapshot(screen.window, named: "bible-book-view-keyboard")
+            let moved = before.changes(to: after, x: 0..<before.width, y: 0..<before.height)
+            print("KEYBOARD \(shown.frame) moved \(moved.count) \(moved.description)")
+            XCTAssertLessThan(moved.count, 400, "nothing moves: \(moved.description)")
         }
     }
 
@@ -364,7 +431,7 @@ final class BookSpreadRenderTests: XCTestCase {
             let verses = session.chapterVerses.map(\.verse)
             let tokens = session.selectedVerseTokens
             XCTAssertEqual(session.verse, 1, "after the page turns the selection is still verse 1")
-            XCTAssertFalse(tokens.isEmpty, "verse 1 is open for study, its words in rows")
+            XCTAssertFalse(tokens.isEmpty, "verse 1 is open for study, its words ready to tap")
             session.companionVerseSpanish = [1: "Texto acompañante"]
 
             // What the app does on UIApplication.didReceiveMemoryWarningNotification.
@@ -810,11 +877,11 @@ final class BookSpreadRenderTests: XCTestCase {
         return found
     }
 
-    func test_studyTap_onAVerseRunningOverThePages_keepsItWhereItWasTapped() throws {
+    func test_studyTap_onAVerseRunningOverThePages_movesNothing() throws {
         // Kevin 2026-12-05: in the book a verse tapped for study jumped away from the finger.
-        // The verse open for study was never cut, so one running over from the left page to
-        // the right moved whole to the right page; at the right page's foot it turned the
-        // spread. Now it is cut between its rows of words and begins where it was tapped.
+        // It was set again word by word, with other lines and another height, so the chapter was
+        // cut into other pages. Now it is the same text with taps laid over it (`StudyWords`):
+        // not a page break moves.
         try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
             var verses = Self.placeholderChapter(verses: 30, words: 18...40)
             for index in verses.indices where index > 0 { verses[index].headings = [] }
@@ -834,10 +901,9 @@ final class BookSpreadRenderTests: XCTestCase {
                 let column = try XCTUnwrap(hosted.state.pagination?.columnIndex(containing: verse))
                 let before = hosted.state.pagination
                 hosted.session.selectVerse(verse)
-                XCTAssertFalse(hosted.session.selectedVerseTokens.isEmpty, "verse \(verse) opens for study, its words in rows")
+                XCTAssertFalse(hosted.session.selectedVerseTokens.isEmpty, "verse \(verse) opens for study, its words ready to tap")
                 spin(seconds: 1.5) { hosted.state.pagination != before }
-                XCTAssertNotEqual(hosted.state.pagination, before, "verse \(verse): the chapter was laid out again, its words in rows")
-                spin(seconds: 0.4)
+                XCTAssertEqual(hosted.state.pagination, before, "verse \(verse): not a line of the chapter moved")
                 let after = try XCTUnwrap(hosted.state.pages(for: key) ?? hosted.state.pagination)
                 XCTAssertEqual(hosted.state.spread, 0, "verse \(verse): the book did not turn")
                 XCTAssertEqual(after.columnIndex(containing: verse), column, "verse \(verse) still begins on the page it was tapped on")
@@ -868,11 +934,267 @@ final class BookSpreadRenderTests: XCTestCase {
             let before = hosted.state.pagination
             hosted.session.selectVerse(carried)
             spin(seconds: 1.5) { hosted.state.pagination != before }
-            XCTAssertNotEqual(hosted.state.pagination, before, "the chapter was laid out again, the verse in rows")
-            spin(seconds: 0.4)
+            XCTAssertEqual(hosted.state.pagination, before, "not a line of the chapter moved")
             XCTAssertEqual(hosted.state.spread, 1, "the book stays where the lines were tapped")
             XCTAssertTrue(hosted.state.pagination?.verses(inSpread: 1).contains(carried) ?? false, "and they are still on it")
             try saveSnapshot(hosted.window, named: "study-tap-carried-over")
+        }
+    }
+
+    func test_openVerse_aTapOpensTheWord_aHoldTheVersesSheet() throws {
+        // The words of the verse open for study are buttons over its text. Holding one went to
+        // the lexicon as a tap does, so the verse just selected was the one that couldn't be
+        // highlighted or copied by holding it.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        final class Held { var verses: [Int] = [] }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                let text = "Palabra camino montaña luz."
+                let row = VerseRow(verse: 1, raw: text, tokens: [], plain: text)
+                let store = ModuleStore()
+                let session = StudySession()
+                session.store = store
+                session.book = 40
+                session.chapter = 23
+                session.chapterVerses = [row]
+                session.verse = 2
+                let held = Held()
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(x: 0, y: 0, width: 420, height: 400)
+                window.rootViewController = UIHostingController(rootView: VerseBlockView(row: row, studyMode: true) { held.verses.append($0.id) }
+                    .frame(width: 300)
+                    .environment(store)
+                    .environment(session)
+                    .environment(themes))
+                window.makeKeyAndVisible()
+                defer { close(window) }
+                guard let finger = SyntheticFinger(window: window) else { throw XCTSkip("no touch synthesis on this system") }
+                @MainActor func word() -> NSObject? { Self.accessibilityNodes(in: window).first { $0.accessibilityLabel == "montaña" } }
+                spin(seconds: 1.5)
+                XCTAssertNil(word(), "at rest the verse is one text")
+                // The simulator can stall on a process's first touch, down and up then arriving
+                // together: this hold is also what warms it up.
+                for _ in 0..<3 where held.verses.isEmpty {
+                    finger.hold(at: CGPoint(x: 210, y: 200), seconds: 0.8)
+                    spin(seconds: 2) { !held.verses.isEmpty }
+                }
+                XCTAssertEqual(held.verses, [1], "at rest a hold opens its highlight sheet, and selects it")
+                XCTAssertFalse(session.selectedVerseTokens.isEmpty, "the verse is open, its words ready")
+                held.verses = []
+                spin(seconds: 5) { word() != nil }
+                let button = try XCTUnwrap(word(), "each word is there by its name")
+                XCTAssertTrue(button.accessibilityTraits.contains(.button), "and is a button to VoiceOver")
+                let frame = window.convert(button.accessibilityFrame, from: window.screen.coordinateSpace)
+                let middle = CGPoint(x: frame.midX, y: frame.midY)
+
+                finger.hold(at: middle, seconds: 0.8)
+                spin(seconds: 2) { !held.verses.isEmpty }
+                XCTAssertEqual(held.verses, [1], "a hold opens the verse's highlight sheet")
+                XCTAssertNil(session.selectedWord, "and not the word")
+
+                finger.tap(at: middle)
+                spin(seconds: 2) { session.selectedWord != nil }
+                XCTAssertEqual(session.selectedWord, "montaña", "a tap opens the word")
+                XCTAssertEqual(held.verses, [1])
+
+                session.clearSelection()
+                XCTAssertTrue(button.accessibilityActivate(), "VoiceOver opens it too")
+                spin(seconds: 2) { session.selectedWord != nil }
+                XCTAssertEqual(session.selectedWord, "montaña")
+            }
+        }
+    }
+
+    func test_tapOnANumber_opensTheWordItStandsFor_notTheFirstWithTheSame() {
+        // A verse repeats its numbers (the article's above all): each tap showed the first word
+        // that had it, «luz» here.
+        keepingSettings {
+            // (The session does not keep the store.)
+            let session = StudySession(), store = ModuleStore()
+            defer { withExtendedLifetime(store) {} }
+            session.store = store
+            session.book = 40
+            session.chapter = 23
+            session.chapterVerses = ModuleStore.verseRows([(verse: 1, scripture: "Luz <num>G3588</num> <num>G5457</num> del camino <num>G3588</num> <num>G3598</num>, y <num>G2532</num> montaña <num>G3735</num>.")])
+            session.selectVerse(1)
+            let numbers = session.selectedVerseTokens.filter { $0.kind == .strong }
+            XCTAssertEqual(numbers.map(\.text), ["G3588", "G5457", "G3588", "G3598", "G2532", "G3735"])
+            for (number, word) in zip(numbers, ["luz", "luz", "camino", "camino", "y", "montaña"]) {
+                session.clearSelection()
+                session.tapStrong(number.text, verseNumber: 1, token: number)
+                XCTAssertEqual(session.selectedWord?.lowercased(), word, number.text)
+                XCTAssertTrue(session.isStudied(number), "and is the one marked")
+            }
+        }
+    }
+
+    func test_tapOnANumberWithoutSpanish_namesNoNeighbour() {
+        // The interlinear prints «•» where Spanish leaves a Hebrew word out (H853). A tap on its
+        // number showed the word before it, or the last one tapped.
+        keepingSettings {
+            let session = StudySession(), store = ModuleStore()
+            defer { withExtendedLifetime(store) {} }
+            session.store = store
+            session.book = 1
+            session.chapter = 1
+            let hebrew = "<heb>\u{5D0}\u{5D1}\u{5D2}</heb>"
+            session.chapterVerses = ModuleStore.verseRows([(verse: 1, scripture: "\(hebrew)1 <num>H430</num>:NPDSMN <blu>Luz</blu> \(hebrew)2 <span style=\"color:#804DB3;\"><sup> CC</sup></span> <blu>y</blu> \(hebrew)3 <num>H853</num>:PA <blu>•</blu> \(hebrew)4 <num>H776</num>:NCcSFPH <blu>monte.</blu>")])
+            session.selectVerse(1)
+            let numbers = session.selectedVerseTokens.filter { $0.kind == .strong }
+            XCTAssertEqual(numbers.map(\.text), ["H430", "H853", "H776"])
+            session.tapStrong(numbers[0].text, verseNumber: 1, token: numbers[0])
+            XCTAssertEqual(session.selectedWord?.lowercased(), "luz")
+            session.tapStrong(numbers[1].text, verseNumber: 1, token: numbers[1])
+            XCTAssertNil(session.selectedWord, "neither the word before it nor the last one tapped")
+            XCTAssertTrue(session.isStudied(numbers[1]), "and it is the one marked")
+
+            // The dictionary's own words for it are no word «en el versículo».
+            session.selectedWord = "sin palabra propia"
+            XCTAssertFalse(session.lexiconStudyContext.relatedSpanish.contains("sin palabra propia"))
+            session.selectedWord = "monte"
+            XCTAssertTrue(session.lexiconStudyContext.relatedSpanish.contains("monte"), "a word of the verse is")
+        }
+    }
+
+    func test_tapOnANumberWithoutSpanish_staysUnnamed_onceTheInterlinearHasBeenAsked() throws {
+        // The interlinear is asked by the code alone, and answers with every place that has it in
+        // the verse: a moment after the tap, the word of another one came up.
+        try keepingSettings {
+            let store = ModuleStore()
+            let module = store.modulesDirectory.appendingPathComponent("Prueba interlineal \(UUID().uuidString).bbli")
+            defer { try? FileManager.default.removeItem(at: module) }
+            let silent = "\u{5D0}\u{5D1}\u{5D2}", named = "\u{5D3}\u{5D4}\u{5D5}"
+            let cell = "<heb>\(named)</heb>1 <num>H430</num>:NPDSMN <blu>Luz</blu> <heb>\(silent)</heb>2 <num>H853</num>:PA <blu>•</blu> "
+                + "<heb>\(named)</heb>3 <num>H853</num>:PA <blu>monte</blu> <heb>\(silent)</heb>4 <num>H776</num>:NCcSFPH <blu>camino.</blu>"
+            try DatabaseQueue(path: module.path).write { db in
+                try db.execute(sql: "CREATE TABLE Details (Title TEXT, Abbreviation TEXT, Version INT, Strong INT)")
+                try db.execute(sql: "INSERT INTO Details VALUES ('Interlineal de prueba', 'PRB+', 1, 1)")
+                try db.execute(sql: "CREATE TABLE Bible (Book INT, Chapter INT, Verse INT, Scripture TEXT)")
+                try db.execute(sql: "INSERT INTO Bible VALUES (1, 1, 1, ?)", arguments: [cell])
+            }
+            var found = false
+            Task {
+                await store.rescan()
+                found = true
+            }
+            spin(seconds: 10) { found }
+            let session = StudySession()
+            session.store = store
+            session.book = 1
+            session.chapter = 1
+            session.activeBiblePath = module.path
+            session.chapterVerses = ModuleStore.verseRows([(verse: 1, scripture: cell)])
+            session.selectVerse(1)
+            let numbers = session.selectedVerseTokens.filter { $0.text == "H853" }
+            XCTAssertEqual(numbers.map { $0.gloss?.lowercased() }, [nil, "monte"])
+            for (number, word, original) in [(numbers[0], nil, silent), (numbers[1], "monte", named), (numbers[0], nil, silent)] as [(VerseToken, String?, String)] {
+                session.tapStrong(number.text, verseNumber: 1, token: number)
+                XCTAssertTrue(session.isResolvingStrongs)
+                spin(seconds: 8) { !session.isResolvingStrongs && !session.isLoadingLexicon }
+                let what = "over «\(word ?? "•")»"
+                XCTAssertEqual(session.selectedWord?.lowercased(), word, what)
+                XCTAssertEqual(session.strongHits.map { $0.spanish.lowercased() }, [word ?? ""], what)
+                XCTAssertEqual(session.strongHits.map(\.greek), [original], "\(what): the word written there")
+                XCTAssertEqual(session.lexiconStudyContext.spanishWord?.lowercased(), word, "\(what): on the card")
+                XCTAssertTrue(session.isStudied(number), what)
+            }
+        }
+    }
+
+    /// A verse with a section title, open for study: its words, the title's first.
+    private static let titledCell = "<p align=\"center\"><b>Viviendo cerca del monte</b></p> Ahora, pues, ninguna sombra<sup>a</sup> hay para los que andan por aquí; luz."
+    private static let titledWords = ["Viviendo", "cerca", "del", "monte", "Ahora", "pues", "ninguna", "sombra", "hay", "para", "los", "que", "andan", "por", "aquí", "luz"]
+
+    /// Taps the middle of each of `titledWords` with a finger and checks that it opens that word.
+    private func tapEveryTitledWord(in window: UIWindow, session: StudySession, finger: SyntheticFinger, blank: CGPoint) {
+        @MainActor func buttons() -> [(word: String, frame: CGRect)] {
+            Self.accessibilityNodes(in: window).compactMap { node in
+                guard node.accessibilityTraits.contains(.button), let label = node.accessibilityLabel, Self.titledWords.contains(label) else { return nil }
+                return (label, window.convert(node.accessibilityFrame, from: window.screen.coordinateSpace))
+            }
+        }
+        spin(seconds: 5) { buttons().count == Self.titledWords.count }
+        let found = buttons()
+        XCTAssertEqual(found.map(\.word), Self.titledWords, "each word is there to tap, once, in reading order")
+        // The simulator can stall on a process's first touch: this one, on nothing, warms it up.
+        finger.tap(at: blank)
+        spin(seconds: 0.5)
+        for (word, frame) in found {
+            session.clearSelection()
+            finger.tap(at: CGPoint(x: frame.midX, y: frame.midY))
+            spin(seconds: 2) { session.selectedWord != nil }
+            XCTAssertEqual(session.selectedWord, word, "a tap in the middle of «\(word)», \(frame)")
+        }
+        for (i, a) in found.enumerated() {
+            for b in found[(i + 1)...] {
+                XCTAssertTrue(a.frame.insetBy(dx: 0.5, dy: 0.5).intersection(b.frame).isEmpty, "«\(a.word)» and «\(b.word)» share no ground: \(a.frame) \(b.frame)")
+            }
+        }
+    }
+
+    func test_openVerse_everyWordOpensItself_itsTitlesToo() throws {
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                let row = try XCTUnwrap(ModuleStore.verseRows([(verse: 1, scripture: Self.titledCell)]).first)
+                XCTAssertEqual(row.headings.map(\.plain), ["Viviendo cerca del monte"])
+                let store = ModuleStore()
+                let session = StudySession()
+                session.store = store
+                session.book = 40
+                session.chapter = 23
+                session.chapterVerses = [row]
+                session.verse = 2
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(x: 0, y: 0, width: 420, height: 500)
+                window.rootViewController = UIHostingController(rootView: VerseBlockView(row: row, studyMode: true) { _ in }
+                    .frame(width: 330)
+                    .environment(store)
+                    .environment(session)
+                    .environment(themes))
+                window.makeKeyAndVisible()
+                defer { close(window) }
+                guard let finger = SyntheticFinger(window: window) else { throw XCTSkip("no touch synthesis on this system") }
+                spin(seconds: 1)
+                session.selectVerse(1)
+                tapEveryTitledWord(in: window, session: session, finger: finger, blank: CGPoint(x: 5, y: 5))
+            }
+        }
+    }
+
+    func test_openVerse_inTheBook_everyWordOpensItself_itsTitlesToo() throws {
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                let rest = Self.placeholderChapter(verses: 12, words: 18...40).map { (verse: $0.verse + 1, scripture: $0.raw) }
+                let verses = ModuleStore.verseRows([(verse: 1, scripture: Self.titledCell)] + rest)
+                UserDefaults.standard.set(true, forKey: BookLayoutPolicy.enabledKey)
+                let hosted = try hostBibleScreen(verses, themes: themes)
+                defer { close(hosted.window) }
+                hosted.window.makeKey()
+                XCTAssertNotNil(settledFooter(in: hosted.window), "the book is on screen")
+                guard let finger = SyntheticFinger(window: hosted.window) else { throw XCTSkip("no touch synthesis on this system") }
+                hosted.session.selectVerse(1)
+                spin(seconds: 0.5)
+                // The foot of the page: a tap in the margin turns it.
+                tapEveryTitledWord(in: hosted.window, session: hosted.session, finger: finger, blank: CGPoint(x: 300, y: 655))
+                try saveSnapshot(hosted.window, named: "titled-verse-open")
+            }
         }
     }
 
@@ -921,6 +1243,1172 @@ final class BookSpreadRenderTests: XCTestCase {
         }
     }
 
+    func test_bookPicker_showsAWholeTestament_andMarksOnlyTheBookBeingRead() throws {
+        // Its last row was cut in half, so Judas and Apocalipsis were out of sight; and the other
+        // Testament came up with its first book marked as if it were being read.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        let window = UIWindow(windowScene: scene)
+        let screenRight = scene.windows.map(\.safeAreaInsets.right).max() ?? 0
+        let panel = EspadaAdaptive.duoPopoverIdeal
+        window.frame = CGRect(x: 0, y: 0, width: panel.width + screenRight, height: panel.height)
+        window.rootViewController = UIHostingController(rootView: PassagePickerView(selectedBook: 42, selectedChapter: 1) { _, _ in }
+            .environment(\.espadaWideWindow, true)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(ThemeManager()))
+        window.makeKeyAndVisible()
+        defer { close(window) }
+        let names = Set(BibleBooks.all.map(\.name))
+        @MainActor func books() -> [NSObject] {
+            Self.accessibilityNodes(in: window).filter { $0.accessibilityLabel.map(names.contains) == true }
+        }
+        @MainActor func button(_ label: String) -> NSObject? {
+            Self.accessibilityNodes(in: window).first { $0.accessibilityLabel == label }
+        }
+        spin(seconds: 5) { !books().isEmpty }
+        // As much room under the bar as the panel has: a plain window has its own margin over it.
+        @MainActor func bars(_ view: UIView) -> [UINavigationBar] { (view as? UINavigationBar).map { [$0] } ?? view.subviews.flatMap(bars) }
+        let bar = try XCTUnwrap(bars(window).first)
+        let underBar = bar.convert(bar.bounds, to: window).maxY
+        window.frame.size.height = underBar + panel.height - EspadaAdaptive.panelBar
+        spin(seconds: 0.6)
+        for (testament, count, marked) in [("Nuevo Testamento", 27, ["Lucas"]), ("Antiguo Testamento", 39, []), ("Nuevo Testamento", 27, ["Lucas"])] {
+            XCTAssertTrue(try XCTUnwrap(button(testament), testament).accessibilityActivate())
+            spin(seconds: 1.2)
+            let shown = books()
+            XCTAssertEqual(Set(shown.compactMap(\.accessibilityLabel)).count, count, "\(testament): every book")
+            let cut = shown.filter { !window.bounds.contains(window.convert($0.accessibilityFrame, from: window.screen.coordinateSpace)) }
+            XCTAssertEqual(cut.compactMap(\.accessibilityLabel), [], "\(testament): none cut or out of sight")
+            XCTAssertEqual(shown.filter { $0.accessibilityTraits.contains(.selected) }.compactMap(\.accessibilityLabel), marked, "\(testament): marked as being read")
+            try saveSnapshot(window, named: "books-\(count)")
+        }
+    }
+
+    func test_bookSearch_findsABookOfEitherTestament_asItIsTyped_andLeavesWithItsKeyboard() throws {
+        // «sal» typed while reading Lucas left the panel empty, «exodo» found nothing, and the
+        // keyboard stayed up over the chapters of the book chosen.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 466, height: 678)
+        var gone: [Int] = []
+        window.rootViewController = UIHostingController(rootView: PassagePickerView(selectedBook: 42, selectedChapter: 1) { gone = [$0, $1] }
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(ThemeManager()))
+        window.makeKeyAndVisible()
+        defer { close(window) }
+        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+        let names = Set(BibleBooks.all.map(\.name))
+        @MainActor func books() -> Set<String> {
+            Set(Self.accessibilityNodes(in: window).compactMap(\.accessibilityLabel).filter(names.contains))
+        }
+        spin(seconds: 5) { books().count == 27 }
+        let field = try XCTUnwrap(all(window).compactMap { $0 as? UITextField }.first)
+        XCTAssertTrue(field.becomeFirstResponder())
+        for (typed, found, testament) in [
+            ("sal", ["Salmos"], "Antiguo Testamento"), ("exodo", ["Éxodo"], "Antiguo Testamento"), ("1juan", ["1 Juan"], "Nuevo Testamento"),
+            ("Gén", ["Génesis"], "Antiguo Testamento"), ("ts", ["1 Tesalonicenses", "2 Tesalonicenses"], "Nuevo Testamento"),
+            ("jn", ["Juan", "1 Juan", "2 Juan", "3 Juan"], "Nuevo Testamento"), ("roma", ["Romanos"], "Nuevo Testamento"),
+        ] as [(String, Set<String>, String)] {
+            field.selectAll(nil)
+            field.insertText(typed)
+            spin(seconds: 3) { books() == found }
+            XCTAssertEqual(books(), found, "«\(typed)»")
+            XCTAssertTrue(try XCTUnwrap(button(testament, in: window)).accessibilityTraits.contains(.selected), "«\(typed)»: the panel says where it is")
+        }
+        XCTAssertTrue(field.isFirstResponder)
+        XCTAssertTrue(try XCTUnwrap(button("Romanos", in: window)).accessibilityActivate())
+        spin(seconds: 4) { !numbers("Capítulo", in: window).isEmpty || button("1", in: window) != nil }
+        spin(seconds: 0.8)
+        XCTAssertFalse(field.isFirstResponder, "the keyboard went with the books")
+        try saveSnapshot(window, named: "books-chosen")
+        XCTAssertEqual(gone, [], "no chapter chosen yet")
+    }
+
+    func test_booksPanel_saysWhenNoBookIsFound_andGoesStraightToABookOfOneChapter() throws {
+        // It was left blank. And in the system's own colours the message was there and could not be
+        // seen: those are made for glass, and the keyboard had turned the panel to paper.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelGreen, fontSize: 18, family: .inter) { themes in
+                UserDefaults.standard.set(false, forKey: BookLayoutPolicy.enabledKey)
+                let verses = Self.placeholderChapter(verses: 25, words: 8...14)
+                let posture = Posture(wide: false)
+                posture.sideways = false
+                let screen = try hostBibleScreen(verses, themes: themes, posture: posture, size: CGSize(width: 466, height: 678))
+                defer { close(screen.window) }
+                let window = screen.window, session = screen.session
+                screen.store.chapterCache.store(verses, path: screen.modulePath.path, book: 65, chapter: 1)
+                window.makeKeyAndVisible()
+                spin(seconds: 6) { button("Elegir libro: Mateo", in: window) != nil }
+                spin(seconds: 1)
+                XCTAssertTrue(try XCTUnwrap(button("Elegir libro: Mateo", in: window)).accessibilityActivate())
+                spin(seconds: 4) { button("Marcos", in: window) != nil }
+                spin(seconds: 0.8)
+                func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                let panel = try XCTUnwrap(window.rootViewController?.presentedViewController)
+                let field = try XCTUnwrap(all(panel.view).compactMap { $0 as? UITextField }.first)
+                XCTAssertTrue(field.becomeFirstResponder())
+                field.insertText("zzz")
+                @MainActor func message() -> NSObject? { Self.accessibilityNodes(in: window).first { $0.accessibilityLabel == "Sin coincidencias" } }
+                spin(seconds: 3) { message() != nil }
+                spin(seconds: 0.8)
+                try saveSnapshot(window, named: "books-none-found")
+                let words = frame(of: try XCTUnwrap(message(), "nothing found, and it says so"), in: window)
+                let picture = try pixels(window)
+                var darkest = 255
+                for y in Int(words.minY)..<Int(words.maxY) {
+                    for x in Int(words.minX)..<Int(words.maxX) { darkest = min(darkest, Int(picture.bytes[(y * picture.width + x) * 4 + 1])) }
+                }
+                XCTAssertLessThan(darkest, 90, "and it can be read")
+
+                field.selectAll(nil)
+                field.insertText("juda")
+                spin(seconds: 3) { button("Judas", in: window) != nil }
+                XCTAssertNil(message())
+                XCTAssertTrue(try XCTUnwrap(button("Judas", in: window)).accessibilityActivate())
+                spin(seconds: 4) { window.rootViewController?.presentedViewController == nil && button("Elegir libro: Judas", in: window) != nil }
+                XCTAssertNil(window.rootViewController?.presentedViewController, "a page with a lone «1» chooses nothing")
+                XCTAssertEqual([session.book, session.chapter, session.verse], [65, 1, 1])
+            }
+        }
+    }
+
+    func test_passageButton_onTheDuoClosed_givesEachPartAFingersWidth_andStaysOverItsPanels() throws {
+        // The chapter stands between the other two, with no bar beside it: 39 pt. And the books'
+        // sheet cut the bar with the button in half.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 18, family: .inter) { themes in
+                UserDefaults.standard.set(false, forKey: BookLayoutPolicy.enabledKey)
+                let posture = Posture(wide: false)
+                posture.sideways = false
+                let screen = try hostBibleScreen(Self.placeholderChapter(verses: 80, words: 8...14), themes: themes, posture: posture, size: CGSize(width: 466, height: 678))
+                defer { close(screen.window) }
+                let window = screen.window
+                spin(seconds: 6) { button("Elegir libro: Mateo", in: window) != nil }
+                spin(seconds: 1)
+                @MainActor func area(_ label: String) throws -> CGRect { frame(of: try XCTUnwrap(button(label, in: window), label), in: window) }
+                let book = try area("Elegir libro: Mateo"), chapter = try area("Elegir capítulo: 23"), verse = try area("Elegir versículo: 1")
+                let recents = try area("Versículos recientes")
+                XCTAssertGreaterThanOrEqual(chapter.width, 43.9)
+                XCTAssertGreaterThanOrEqual(chapter.minX - book.minX, 43.9, "the book, up to where the chapter begins")
+                XCTAssertGreaterThanOrEqual(min(verse.maxX, recents.minX) - chapter.maxX, 43.9, "the verse, from where the chapter ends")
+                for part in [book, chapter, verse] { XCTAssertGreaterThanOrEqual(part.height, 43.9) }
+
+                let finger = try XCTUnwrap(SyntheticFinger(window: window))
+                finger.tap(at: CGPoint(x: window.bounds.midX, y: 4)) // (Warms up the first touch.)
+                spin(seconds: 0.6)
+                for (x, title) in [(chapter.minX + 1.5, "Capítulo"), (chapter.maxX - 1.5, "Capítulo"), (chapter.maxX + 1.5, "Versículo"), (chapter.minX - 1.5, "Libro")] {
+                    finger.tap(at: CGPoint(x: x, y: chapter.midY))
+                    spin(seconds: 4) { button("Cerrar", in: window) != nil }
+                    spin(seconds: 1)
+                    if title == "Libro" {
+                        XCTAssertNotNil(button("Marcos", in: window), "\(x), beside the chapter's: \(title)")
+                    } else {
+                        XCTAssertFalse(numbers(title, in: window).isEmpty, "\(x), of \(chapter): \(title)")
+                    }
+                    let panel = try XCTUnwrap(window.rootViewController?.presentedViewController?.view)
+                    XCTAssertGreaterThan(panel.convert(panel.bounds, to: window).minY, chapter.maxY, "\(title): under the button that opened it")
+                    XCTAssertTrue(try XCTUnwrap(button("Cerrar", in: window)).accessibilityActivate())
+                    spin(seconds: 4) { window.rootViewController?.presentedViewController == nil }
+                    spin(seconds: 0.4)
+                }
+            }
+        }
+    }
+
+    // MARK: The passage button, and the reader's place
+
+    /// The buttons of a panel of numbers over the screen («Capítulo 5», «Versículo 12»).
+    private func numbers(_ title: String, in window: UIWindow) -> [(number: Int, node: NSObject)] {
+        Self.accessibilityNodes(in: window).compactMap { node in
+            guard node.accessibilityTraits.contains(.button), let label = node.accessibilityLabel, label.hasPrefix("\(title) "),
+                  let number = Int(label.dropFirst(title.count + 1)) else { return nil }
+            return (number, node)
+        }
+    }
+
+    private func button(_ label: String, in window: UIWindow) -> NSObject? {
+        Self.accessibilityNodes(in: window).first { $0.accessibilityLabel == label && $0.accessibilityTraits.contains(.button) }
+    }
+
+    private func frame(of node: NSObject, in window: UIWindow) -> CGRect {
+        window.convert(node.accessibilityFrame, from: window.screen.coordinateSpace)
+    }
+
+    /// The verses on screen, whole or in part, between the bars.
+    private func versesOnScreen(_ window: UIWindow) -> [Int] {
+        Self.accessibilityNodes(in: window).compactMap { node -> (Int, CGRect)? in
+            guard let label = node.accessibilityLabel, let dot = label.firstIndex(of: "."), let verse = Int(label[..<dot]) else { return nil }
+            return (verse, frame(of: node, in: window))
+        }
+        .filter { $0.1.maxY > window.safeAreaInsets.top + 110 && $0.1.minY < window.bounds.height && $0.1.midX > 0 && $0.1.midX < window.bounds.width }
+        .map(\.0).sorted()
+    }
+
+    /// Opens a part of the passage button and gives the numbers it offers.
+    private func open(_ part: String, offering title: String, in window: UIWindow) throws -> [(number: Int, node: NSObject)] {
+        XCTAssertTrue(try XCTUnwrap(button(part, in: window), part).accessibilityActivate())
+        spin(seconds: 4) { !numbers(title, in: window).isEmpty }
+        spin(seconds: 0.8)
+        return numbers(title, in: window)
+    }
+
+    private func choose(_ number: Int, of offered: [(number: Int, node: NSObject)], in window: UIWindow) throws {
+        XCTAssertTrue(try XCTUnwrap(offered.first { $0.number == number }, "\(number)").node.accessibilityActivate())
+        spin(seconds: 4) { window.rootViewController?.presentedViewController == nil }
+        XCTAssertNil(window.rootViewController?.presentedViewController, "\(number) chosen: the panel closes")
+    }
+
+    func test_passageButton_itsVerseAndItsChapter_openTheirOwnNumbers() throws {
+        // Another chapter of the same book went back through all the books, and a verse of the
+        // chapter on screen could not be chosen at all (Kevin, 2026-12-22).
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                for book in [true, false] {
+                    let what = book ? "book" : "list"
+                    UserDefaults.standard.set(book, forKey: BookLayoutPolicy.enabledKey)
+                    let verses = Self.placeholderChapter(verses: 40, words: 8...30)
+                    let screen = try hostBibleScreen(verses, themes: themes)
+                    defer { close(screen.window) }
+                    let window = screen.window, session = screen.session
+                    spin(seconds: 6) { versesOnScreen(window).contains(1) }
+                    spin(seconds: 1.5)
+                    XCTAssertFalse(versesOnScreen(window).contains(35), "\(what): not on screen yet")
+
+                    let offered = try open("Elegir versículo: 1", offering: "Versículo", in: window)
+                    XCTAssertEqual(offered.map(\.number), Array(1...40), "\(what): the verses of this chapter")
+                    XCTAssertEqual(offered.filter { $0.node.accessibilityTraits.contains(.selected) }.map(\.number), [1], what)
+                    try saveSnapshot(window, named: "passage-verses-\(what)")
+                    // Nothing left to load the chapter from: it must stay as it is.
+                    screen.store.chapterCache.removeAll()
+                    try choose(35, of: offered, in: window)
+                    spin(seconds: 3) { versesOnScreen(window).contains(35) }
+                    XCTAssertEqual(session.verse, 35, what)
+                    XCTAssertTrue(versesOnScreen(window).contains(35), "\(what): its page, or its place in the list")
+                    XCTAssertEqual(session.selectionSource, .verseChange, "\(what): a place in this chapter, not a journey to it")
+                    XCTAssertEqual(session.chapterVerses.count, 40, "\(what): the chapter was not loaded again")
+
+                    screen.store.chapterCache.store(verses, path: screen.modulePath.path, book: 40, chapter: 5)
+                    let chapters = try open("Elegir capítulo: 23", offering: "Capítulo", in: window)
+                    XCTAssertEqual(chapters.map(\.number), Array(1...28), "\(what): the chapters of this book")
+                    XCTAssertEqual(chapters.filter { $0.node.accessibilityTraits.contains(.selected) }.map(\.number), [23], what)
+                    try saveSnapshot(window, named: "passage-chapters-\(what)")
+                    try choose(5, of: chapters, in: window)
+                    spin(seconds: 3) { button("Elegir capítulo: 5", in: window) != nil && versesOnScreen(window).contains(1) }
+                    XCTAssertEqual([session.book, session.chapter, session.verse], [40, 5, 1], what)
+                    XCTAssertTrue(versesOnScreen(window).contains(1), "\(what): from its beginning")
+
+                    XCTAssertTrue(try XCTUnwrap(button("Elegir libro: Mateo", in: window), what).accessibilityActivate())
+                    spin(seconds: 4) { button("Antiguo Testamento", in: window) != nil }
+                    XCTAssertNotNil(button("Antiguo Testamento", in: window), "\(what): the book opens the books")
+                }
+            }
+        }
+    }
+
+    func test_passageButton_theNumberAlreadyMarked_takesThePageBackToIt() throws {
+        // The natural way back to the beginning. Nothing of the place changes, so nothing moved.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                for book in [true, false] {
+                    let what = book ? "book" : "list"
+                    UserDefaults.standard.set(book, forKey: BookLayoutPolicy.enabledKey)
+                    let screen = try hostBibleScreen(Self.placeholderChapter(verses: 60, words: 8...30), themes: themes)
+                    defer { close(screen.window) }
+                    let window = screen.window, session = screen.session
+                    spin(seconds: 6) { versesOnScreen(window).contains(1) }
+                    spin(seconds: 1.5)
+                    let finger = try XCTUnwrap(SyntheticFinger(window: window))
+                    @MainActor func readOn() throws {
+                        if book {
+                            for _ in 1...2 {
+                                XCTAssertTrue(try XCTUnwrap(button("Página siguiente", in: window)).accessibilityActivate())
+                                spin(seconds: 1.2)
+                            }
+                        } else {
+                            for _ in 1...3 {
+                                finger.swipe(from: CGPoint(x: 200, y: 560), by: CGVector(dx: 0, dy: -420))
+                                spin(seconds: 0.4)
+                            }
+                            spin(seconds: 1)
+                        }
+                        XCTAssertFalse(versesOnScreen(window).contains(1), "\(what): read on, \(versesOnScreen(window))")
+                    }
+                    @MainActor func back(_ how: String) {
+                        spin(seconds: 3) { versesOnScreen(window).contains(1) }
+                        XCTAssertTrue(versesOnScreen(window).contains(1), "\(what), \(how): back at it, \(versesOnScreen(window))")
+                        spin(seconds: 0.6)
+                    }
+                    try readOn()
+                    try choose(1, of: open("Elegir versículo: 1", offering: "Versículo", in: window), in: window)
+                    back("its verse")
+                    try readOn()
+                    try choose(23, of: open("Elegir capítulo: 23", offering: "Capítulo", in: window), in: window)
+                    back("its chapter")
+                    try readOn()
+                    session.openRecentVerse(try XCTUnwrap(session.recentVerses.first))
+                    back("the first of the recent verses")
+                    // A finger on the text of the marked verse is no such request.
+                    let asked = session.placeAsked
+                    session.selectVerse(session.verse)
+                    XCTAssertEqual(session.placeAsked, asked, what)
+                }
+            }
+        }
+    }
+
+    func test_list_goesToAVerse_howeverFar_evenWhileAFlickIsUnderWay() throws {
+        // It glided there over lines not laid out yet: one time in four it stayed where it was, and
+        // back at the beginning it left a gap over the title as tall as the bars (or hid it).
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                UserDefaults.standard.set(false, forKey: BookLayoutPolicy.enabledKey)
+                let screen = try hostBibleScreen(Self.placeholderChapter(verses: 60, words: 8...30), themes: themes)
+                defer { close(screen.window) }
+                let window = screen.window, session = screen.session
+                spin(seconds: 6) { versesOnScreen(window).contains(1) }
+                spin(seconds: 0.8)
+                let finger = try XCTUnwrap(SyntheticFinger(window: window))
+                func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                let list = try XCTUnwrap(all(window).compactMap { $0 as? UIScrollView }.max { $0.contentSize.height < $1.contentSize.height })
+                @MainActor func go(to verse: Int, _ how: String) {
+                    session.goTo(book: 40, chapter: 23, verse: verse)
+                    spin(seconds: 0.8)
+                    if verse == 1 {
+                        XCTAssertEqual(list.contentOffset.y, -list.adjustedContentInset.top, accuracy: 1, "\(how): the chapter from its beginning, no gap over it")
+                    } else {
+                        XCTAssertTrue(versesOnScreen(window).contains(verse), "\(how): verse \(verse), and it shows \(versesOnScreen(window))")
+                    }
+                }
+                for round in 1...3 {
+                    go(to: 45, "\(round), down")
+                    go(to: 20, "\(round), up")
+                    go(to: 1, "\(round), back to the beginning")
+                    for _ in 1...2 {
+                        finger.swipe(from: CGPoint(x: 200, y: 560), by: CGVector(dx: 0, dy: -420))
+                        spin(seconds: 0.25)
+                    }
+                    spin(seconds: 0.15 * Double(round - 1))
+                    XCTAssertTrue(list.isDecelerating, "\(round): a flick under way")
+                    go(to: 1, "\(round), after a flick")
+                    // From near it glides.
+                    list.setContentOffset(CGPoint(x: 0, y: list.contentOffset.y + CGFloat(60 * round)), animated: false)
+                    spin(seconds: 0.3)
+                    go(to: 1, "\(round), from \(60 * round) pt down")
+                }
+            }
+        }
+    }
+
+    func test_list_anotherChapterAsLong_standsAtTheVerseAsked() throws {
+        // As many verses, the same one asked for and nothing to read from the module: the list had
+        // no reason to move, and stood at the chapter's beginning.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                UserDefaults.standard.set(false, forKey: BookLayoutPolicy.enabledKey)
+                let screen = try hostBibleScreen(Self.placeholderChapter(verses: 60, words: 8...30), themes: themes, verse: 30, chaptersInFile: [23, 5])
+                defer { close(screen.window) }
+                let window = screen.window
+                spin(seconds: 6) { versesOnScreen(window).contains(30) }
+                spin(seconds: 0.8)
+                for chapter in [5, 23, 5] {
+                    screen.session.goTo(book: 40, chapter: chapter, verse: 30)
+                    spin(seconds: 6) { button("Elegir capítulo: \(chapter)", in: window) != nil && versesOnScreen(window).contains(30) }
+                    spin(seconds: 0.8)
+                    XCTAssertEqual(screen.session.chapter, chapter)
+                    XCTAssertTrue(versesOnScreen(window).contains(30), "chapter \(chapter), and it shows \(versesOnScreen(window))")
+                }
+            }
+        }
+    }
+
+    func test_list_glidesToAVerseOnScreen_alsoInAChapterJustTurnedTo() throws {
+        // To one that is not on screen it goes at once. A verse tapped is always on screen.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                UserDefaults.standard.set(false, forKey: BookLayoutPolicy.enabledKey)
+                let screen = try hostBibleScreen(Self.placeholderChapter(verses: 60, words: 8...30), themes: themes, chaptersInFile: [23, 24])
+                defer { close(screen.window) }
+                let window = screen.window, session = screen.session
+                spin(seconds: 6) { versesOnScreen(window).contains(1) }
+                spin(seconds: 0.8)
+                func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                for chapter in [23, 24, 23, 24] {
+                    if session.chapter != chapter {
+                        if chapter > session.chapter { session.nextChapter() } else { session.previousChapter() }
+                        spin(seconds: 6) { button("Elegir capítulo: \(chapter)", in: window) != nil && versesOnScreen(window).contains(1) }
+                        spin(seconds: 0.25) // As soon as a finger could.
+                    }
+                    let list = try XCTUnwrap(all(window).compactMap { $0 as? UIScrollView }.max { $0.contentSize.height < $1.contentSize.height })
+                    let last = try XCTUnwrap(versesOnScreen(window).last)
+                    var places = [list.contentOffset.y]
+                    session.selectVerse(last)
+                    let end = Date().addingTimeInterval(0.7)
+                    while Date() < end {
+                        spin(seconds: 0.012)
+                        places.append(list.contentOffset.y)
+                    }
+                    let first = try XCTUnwrap(places.first), arrived = try XCTUnwrap(places.last)
+                    XCTAssertGreaterThan(arrived, first + 40, "\(chapter): verse \(last), at the bottom of the screen, came up")
+                    let between = Set(places.filter { $0 > first + 3 && $0 < arrived - 3 }.map { Int($0) })
+                    XCTAssertGreaterThan(between.count, 2, "\(chapter): it glided there, \(places.map { Int($0) })")
+                }
+            }
+        }
+    }
+
+    func test_panels_keepTheirBar_whileTheyScroll() throws {
+        // iOS 27 takes the bar away from what scrolls down: «Cerrar» went with it, and the first
+        // numbers were cut off under the panel's handle.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        let screenRight = scene.windows.map(\.safeAreaInsets.right).max() ?? 0
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 18, family: .inter) { themes in
+                UserDefaults.standard.set(false, forKey: BookLayoutPolicy.enabledKey)
+                let posture = Posture(wide: false)
+                posture.sideways = false
+                let screen = try hostBibleScreen(
+                    Self.placeholderChapter(verses: 120, words: 4...9), themes: themes, posture: posture,
+                    size: CGSize(width: 382 + screenRight, height: 678))
+                defer { close(screen.window) }
+                let window = screen.window
+                spin(seconds: 6) { !versesOnScreen(window).isEmpty }
+                spin(seconds: 0.8)
+                let finger = try XCTUnwrap(SyntheticFinger(window: window))
+                for (part, held) in [("Elegir versículo: 1", "Versículo 1"), ("Temas", "Inter")] {
+                    XCTAssertTrue(try XCTUnwrap(button(part, in: window), part).accessibilityActivate())
+                    spin(seconds: 4) { button("Cerrar", in: window) != nil }
+                    spin(seconds: 0.9)
+                    let bar = frame(of: try XCTUnwrap(button("Cerrar", in: window), part), in: window)
+                    let before = try XCTUnwrap(Self.accessibilityNodes(in: window).first { $0.accessibilityLabel == held }, held)
+                    let stood = frame(of: before, in: window)
+                    finger.swipe(from: CGPoint(x: 180, y: 600), by: CGVector(dx: 0, dy: -260))
+                    spin(seconds: 1.2)
+                    let now = Self.accessibilityNodes(in: window).first { $0.accessibilityLabel == held }.map { frame(of: $0, in: window) }
+                    XCTAssertLessThan(now?.minY ?? 0, stood.minY - 40, "\(part): it scrolled")
+                    let close = try XCTUnwrap(button("Cerrar", in: window), "\(part): its bar is still there")
+                    XCTAssertEqual(frame(of: close, in: window).minY, bar.minY, accuracy: 1, "\(part): where it was")
+                    try saveSnapshot(window, named: "panel-bar-\(held)")
+                    XCTAssertTrue(close.accessibilityActivate())
+                    spin(seconds: 4) { window.rootViewController?.presentedViewController == nil }
+                    spin(seconds: 0.4)
+                }
+            }
+        }
+    }
+
+    /// Every other panel of the app, each with more in it than fits a small window.
+    private func panels(_ session: StudySession, _ store: ModuleStore) throws -> [(name: String, view: AnyView)] {
+        let verses = Self.placeholderChapter(verses: 60, words: 8...14)
+        let bible = FileManager.default.temporaryDirectory.appendingPathComponent("Prueba-\(UUID().uuidString).bbli")
+        addTeardownBlock { try? FileManager.default.removeItem(at: bible) }
+        XCTAssertTrue(FileManager.default.createFile(atPath: bible.path, contents: Data()))
+        store.chapterCache.store(verses, path: bible.path, book: 40, chapter: 23)
+        session.activeCrossReferencePath = try addReferences("<p>" + String(repeating: "Palabra de prueba con su referencia, Mt 5:3. ", count: 60) + "</p>", to: store)
+        session.store = store
+        session.activeBiblePath = bible.path
+        session.book = 40
+        session.chapter = 23
+        session.verse = 1
+        session.recentVerses = (1...12).map { RecentVerse(book: 40, chapter: $0, verse: 5) }
+        session.concordanceVerses = (1...150).map { StrongIndex.Occurrence(book: 40, chapter: 1, verse: $0) } + (1...4).map { StrongIndex.Occurrence(book: 42, chapter: 1, verse: $0) }
+        session.concordanceTotal = session.concordanceVerses.count
+        let versions = (0..<30).map { i in
+            ModuleInfo(path: "/prueba/\(i).bbli", filename: "\(i).bbli", title: "Biblia de prueba número \(i)", abbreviation: "BP\(i)", kind: .bible, encrypted: false, hasStrongs: false, version: 1)
+        }
+        let topics = DictionaryTopicIndex(topics: (0..<120).map { DictionaryTopic(rowid: Int64($0 + 1), topic: "Tema \(1000 + $0)") })
+        return [
+            ("a held verse", AnyView(HighlightSheet(reference: "Mateo 23:5", current: .yellow, copyText: "x", onPick: { _ in }, onOpenCommentary: {}))),
+            ("Referencias", AnyView(CrossReferenceSheet())),
+            ("Recientes", AnyView(RecentVersesListSheet(onSelect: { _ in }, onDismiss: {}))),
+            ("a number's verses", AnyView(ConcordanceSheet(code: "G25"))),
+            ("the versions", AnyView(ModuleVersionPickerSheet(title: "Versión bíblica", kind: .bible, modules: versions, selectedPath: nil, availability: [:], onSelect: { _ in }, onClear: {}, onDismiss: {}))),
+            ("a passage", AnyView(StudyPeekSheet(peek: StudyPeek(link: .verse(book: 40, chapter: 23, verse: 1, verseEnd: 40))))),
+            ("the topics", AnyView(TopicIndexSheet(query: .constant(""), onSubmit: {}, onClose: {}) {
+                TopicIndexList(index: topics, focus: nil, word: nil, openPos: nil, onOpen: { _ in }) { row, _ in Text(row.topic).frame(minHeight: 44) }
+            })),
+        ]
+    }
+
+    func test_everyPanel_keepsItsBar_whileItScrolls_withASolidTitleUnderIt() throws {
+        // iOS 27 takes the bar away from what scrolls (see above). And a list's title stays under
+        // the bar while its rows pass: over the paler band iOS has there, and beside it, they showed.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        try keepingSettings {
+            try withReadingSettings(.warmPaper, fontSize: 18, family: .inter) { themes in
+                let session = StudySession(), store = ModuleStore()
+                let paper = try paper(of: themes)
+                for (name, panel) in try panels(session, store) {
+                    let window = UIWindow(windowScene: scene)
+                    window.frame = CGRect(x: 0, y: 0, width: 466, height: name == "a held verse" ? 260 : 420)
+                    window.rootViewController = UIHostingController(rootView: Color.clear.sheet(isPresented: .constant(true)) { panel }
+                        .environment(store).environment(session).environment(themes).environment(ChromeScrollController())
+                        .environment(\.horizontalSizeClass, .compact))
+                    window.isHidden = false
+                    defer { close(window) }
+                    spin(seconds: 6) { button("Cerrar", in: window) != nil }
+                    spin(seconds: 1.5)
+                    func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                    let up = try XCTUnwrap(window.rootViewController?.presentedViewController?.view, name)
+                    let bar = frame(of: try XCTUnwrap(button("Cerrar", in: window), name), in: window)
+                    let scroll = try XCTUnwrap(all(up).compactMap { $0 as? UIScrollView }.max { $0.contentSize.height < $1.contentSize.height }, name)
+                    let began = scroll.contentOffset.y
+                    let finger = try XCTUnwrap(SyntheticFinger(window: window))
+                    finger.swipe(from: CGPoint(x: 180, y: window.bounds.height * 0.75), by: CGVector(dx: 0, dy: -170))
+                    spin(seconds: 1.5)
+                    try saveSnapshot(window, named: "bar-\(name)")
+                    XCTAssertGreaterThan(scroll.contentOffset.y, began + 20, "\(name): it scrolled")
+                    let close = try XCTUnwrap(button("Cerrar", in: window), "\(name): its bar is still there")
+                    XCTAssertEqual(frame(of: close, in: window).minY, bar.minY, accuracy: 1, "\(name): where it was")
+
+                    guard let title = ["a number's verses": "150", "the topics": "Índice · 120 temas"][name] else { continue }
+                    // The one up now: the highest of them, just under the bar.
+                    let words = try XCTUnwrap(Self.accessibilityNodes(in: window).filter { $0.accessibilityLabel?.hasSuffix(title) == true }
+                        .map { frame(of: $0, in: window) }.filter { $0.minY > bar.maxY }.min { $0.minY < $1.minY }, name)
+                    let picture = try pixels(window)
+                    let whole = up.convert(up.bounds, to: window)
+                    // The page beside its rows is no other colour, or the title stands out as a band.
+                    let beside = (Int(window.bounds.maxY - 10) * picture.width + Int(whole.maxX - 40)) * 4
+                    for (own, expected) in zip(picture.bytes[beside..<(beside + 3)].map(Int.init), paper) {
+                        XCTAssertEqual(own, expected, accuracy: 2, "\(name): the page")
+                    }
+                    // (Over and under its letters.)
+                    for y in [words.midY - 11, words.midY + 11] {
+                        for x in stride(from: whole.minX + 12, to: whole.maxX - 12, by: 6) {
+                            let at = (Int(y) * picture.width + Int(x)) * 4
+                            for (own, expected) in zip(picture.bytes[at..<(at + 3)].map(Int.init), paper) {
+                                XCTAssertEqual(own, expected, accuracy: 3, "\(name): its title's row at \(Int(x)), \(Int(y))")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func test_passageButton_inTheRail_takesTapsAsFarToTheSidesAsTheOtherTools() throws {
+        // A tap beside «23» landed on the rail and did nothing.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                UserDefaults.standard.set(true, forKey: BookLayoutPolicy.enabledKey)
+                let screen = try hostBibleScreen(Self.placeholderChapter(verses: 40, words: 8...30), themes: themes)
+                defer { close(screen.window) }
+                let window = screen.window
+                spin(seconds: 6) { button("Elegir capítulo: 23", in: window) != nil }
+                spin(seconds: 1.2)
+                let parts = try ["Elegir libro: Mateo", "Elegir capítulo: 23", "Elegir versículo: 1", "Versículos recientes"]
+                    .map { frame(of: try XCTUnwrap(button($0, in: window), $0), in: window) }
+                for part in parts {
+                    XCTAssertEqual(part.minX, parts[3].minX, accuracy: 1, "as the tool under them: \(parts)")
+                    XCTAssertEqual(part.maxX, parts[3].maxX, accuracy: 1, "as the tool under them: \(parts)")
+                }
+                for (one, next) in zip(parts, parts.dropFirst()) { XCTAssertLessThanOrEqual(one.maxY, next.minY + 0.01, "and none over the next: \(parts)") }
+                XCTAssertEqual(parts[0].maxY, parts[1].minY, accuracy: 0.6)
+                XCTAssertEqual(parts[1].maxY, parts[2].minY, accuracy: 0.6)
+                let finger = try XCTUnwrap(SyntheticFinger(window: window))
+                finger.tap(at: CGPoint(x: window.bounds.midX - 40, y: 4)) // (Warms up the first touch.)
+                spin(seconds: 0.6)
+                finger.tap(at: CGPoint(x: parts[1].maxX - 6, y: parts[1].midY))
+                spin(seconds: 4) { !numbers("Capítulo", in: window).isEmpty }
+                XCTAssertEqual(numbers("Capítulo", in: window).count, 28, "a finger beside «23»")
+            }
+        }
+    }
+
+    func test_passageButton_inABookOfOneChapter_offersItsVerses() throws {
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                UserDefaults.standard.set(true, forKey: BookLayoutPolicy.enabledKey)
+                let verses = Self.placeholderChapter(verses: 25, words: 8...14)
+                let screen = try hostBibleScreen(verses, themes: themes)
+                defer { close(screen.window) }
+                screen.store.chapterCache.store(verses, path: screen.modulePath.path, book: 65, chapter: 1)
+                spin(seconds: 2)
+                screen.session.goTo(book: 65, chapter: 1)
+                spin(seconds: 6) { button("Elegir libro: Judas", in: screen.window) != nil }
+                spin(seconds: 1)
+                let offered = try open("Elegir capítulo: 1", offering: "Versículo", in: screen.window)
+                XCTAssertEqual(offered.map(\.number), Array(1...25))
+                XCTAssertTrue(numbers("Capítulo", in: screen.window).isEmpty, "a panel with the one chapter in it chooses nothing")
+            }
+        }
+    }
+
+    func test_passageButton_onANarrowScreen_isWhole() throws {
+        // «Sal | 119 | v1…» on the Duo closed.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        // The test simulator's screen (the Duo closed) keeps its right inset clear in every window:
+        // each of these ends at the screen's right edge.
+        let screenRight = scene.windows.map(\.safeAreaInsets.right).max() ?? 0
+        let screenWidth = scene.screen.bounds.width
+        func natural(_ label: String, _ size: CGFloat) -> CGFloat {
+            (label as NSString).size(withAttributes: [.font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)]).width
+        }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 18, family: .inter) { themes in
+                // The narrowest iPhone, the Duo closed, an iPhone Pro and a Pro Max; and the Duo
+                // with very large text. (The width, the least of a part, the size of its letters.)
+                let screens: [(CGFloat, CGFloat, CGFloat, UIContentSizeCategory)] = [
+                    (375, 32, 13, .large), (382, 32, 15, .large), (402, 38, 15, .large), (440, 44, 15, .large),
+                    (382, 32, 15, .accessibilityExtraLarge),
+                ]
+                for (width, atLeast, letters, textSize) in screens {
+                    let screen = try hostBibleScreen(Self.placeholderChapter(verses: 176, words: 4...8), themes: themes, posture: Posture(wide: false),
+                                                     size: CGSize(width: width + screenRight, height: 678))
+                    defer { close(screen.window) }
+                    let window = screen.window
+                    window.frame.origin.x = screenWidth - window.frame.width
+                    window.traitOverrides.preferredContentSizeCategory = textSize
+                    screen.store.chapterCache.store(screen.session.chapterVerses.isEmpty ? Self.placeholderChapter(verses: 176, words: 4...8) : screen.session.chapterVerses,
+                                                    path: screen.modulePath.path, book: 19, chapter: 119)
+                    spin(seconds: 1.5)
+                    screen.session.goTo(book: 19, chapter: 119, verse: 150)
+                    spin(seconds: 6) { button("Elegir versículo: 150", in: window) != nil }
+                    spin(seconds: 1)
+                    try saveSnapshot(window, named: "passage-bar-\(Int(width))\(textSize == .large ? "" : "-large-text")")
+                    let parts = try [("Elegir libro: Salmos", "Sal"), ("Elegir capítulo: 119", "119"), ("Elegir versículo: 150", "v150")]
+                        .map { (label: $0.1, frame: frame(of: try XCTUnwrap(button($0.0, in: window), "\(width): \($0.0)"), in: window)) }
+                    for part in parts {
+                        XCTAssertGreaterThanOrEqual(part.frame.width, natural(part.label, letters) + 8, "\(width): «\(part.label)» whole")
+                        XCTAssertGreaterThanOrEqual(part.frame.width, atLeast, "\(width): «\(part.label)»")
+                    }
+                    // Where each tool takes taps: 4 pt past its circle.
+                    let recents = frame(of: try XCTUnwrap(button("Versículos recientes", in: window)), in: window)
+                    XCTAssertGreaterThanOrEqual(recents.minX, parts[2].frame.maxX - 2.5, "\(width): clear of the next tool")
+                    let last = frame(of: try XCTUnwrap(button("Capítulo siguiente", in: window)), in: window)
+                    XCTAssertLessThanOrEqual(last.maxX, width - 11, "\(width): the last tool is inside the screen's margin")
+                    XCTAssertEqual(last.width, 46, accuracy: 1, "\(width): and as big as ever")
+                }
+            }
+        }
+    }
+
+    func test_passagePanels_letTheScreenThrough_andAreSolidWithMoreContrast() throws {
+        // Glass (Kevin, 2026-12-22): nothing of ours may be painted behind it. And solid for a
+        // reader who asks the phone for more contrast.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelGreen, fontSize: 24, family: .inter) { themes in
+                UserDefaults.standard.set(true, forKey: BookLayoutPolicy.enabledKey)
+                for part in ["Elegir libro: Mateo", "Elegir capítulo: 23", "Elegir versículo: 1"] {
+                    for solid in [false, true] {
+                        let what = "\(part), \(solid ? "more contrast" : "as usual")"
+                        let screen = try hostBibleScreen(Self.placeholderChapter(verses: 40, words: 8...30), themes: themes)
+                        defer { close(screen.window) }
+                        let window = screen.window
+                        if solid { window.traitOverrides.accessibilityContrast = .high }
+                        spin(seconds: 6) { button(part, in: window) != nil }
+                        spin(seconds: 1.2)
+                        XCTAssertTrue(try XCTUnwrap(button(part, in: window), what).accessibilityActivate())
+                        spin(seconds: 4) { button("Cerrar", in: window) != nil }
+                        spin(seconds: 1.2)
+                        try saveSnapshot(window, named: "glass-\(part.contains("libro") ? "libro" : part.contains("cap") ? "capitulo" : "versiculo")-\(solid)")
+                        if solid {
+                            try assertPaper(over: window, themes, what)
+                        } else {
+                            try assertGlass(over: window, themes, what)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the panel up now shows at the empty end of its bar with red behind it and with blue,
+    /// and the theme's page.
+    private func colours(ofThePanelOver window: UIWindow, _ themes: ThemeManager) throws -> (red: [Int], blue: [Int], page: [Int]) {
+        let close = frame(of: try XCTUnwrap(button("Cerrar", in: window)), in: window)
+        let root = try XCTUnwrap(window.rootViewController), panel = try XCTUnwrap(root.presentedViewController?.view)
+        // Over the last column of what it offers: the test simulator makes a sheet of a popover, and
+        // that is wider than what a popover holds.
+        let whole = panel.convert(panel.bounds, to: window)
+        let right = try XCTUnwrap(Self.accessibilityNodes(in: window).filter { $0.accessibilityTraits.contains(.button) }
+            .map { frame(of: $0, in: window) }.filter { $0.minY > close.maxY && whole.contains($0) }.map(\.maxX).max())
+        XCTAssertGreaterThan(right, close.maxX + 100)
+        let behind = UIView(frame: root.view.bounds)
+        root.view.addSubview(behind)
+        defer { behind.removeFromSuperview() }
+        @MainActor func drawn(over colour: UIColor) throws -> [Int] {
+            behind.backgroundColor = colour
+            spin(seconds: 0.6)
+            let picture = try pixels(window)
+            let at = (Int(close.midY) * picture.width + Int(right) - 8) * 4
+            return picture.bytes[at..<(at + 3)].map(Int.init)
+        }
+        return (try drawn(over: .red), try drawn(over: .blue), try paper(of: themes))
+    }
+
+    /// The theme's page, as a picture has it.
+    private func paper(of themes: ThemeManager) throws -> [Int] {
+        let paper = UIColor(themes.theme.background).cgColor.converted(to: CGColorSpaceCreateDeviceRGB(), intent: .defaultIntent, options: nil)
+        return try XCTUnwrap(paper?.components).prefix(3).map { Int(($0 * 255).rounded()) }
+    }
+
+    /// Glass: what is behind the panel changes what it shows. (White, or any other paint, is not
+    /// the page's colour either.)
+    private func assertGlass(over window: UIWindow, _ themes: ThemeManager, _ what: String, line: UInt = #line) throws {
+        let seen = try colours(ofThePanelOver: window, themes)
+        let change = zip(seen.red, seen.blue).map { abs($0 - $1) }.max() ?? 0
+        XCTAssertGreaterThan(change, 12, "\(what): glass, \(seen)", line: line)
+    }
+
+    private func assertPaper(over window: UIWindow, _ themes: ThemeManager, _ what: String, line: UInt = #line) throws {
+        let seen = try colours(ofThePanelOver: window, themes)
+        for drawn in [seen.red, seen.blue] {
+            for (own, expected) in zip(drawn, seen.page) { XCTAssertEqual(own, expected, accuracy: 3, "\(what): the page's own colour, \(seen)", line: line) }
+        }
+    }
+
+    func test_numbers_withMoreContrast_haveAClearEdge() throws {
+        // A hairline around them showed less than the rim of the glass it stood in for (1.1:1).
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        func light(_ colour: ArraySlice<UInt8>) -> Double {
+            zip(colour, [0.2126, 0.7152, 0.0722]).reduce(0) { sum, part in
+                let c = Double(part.0) / 255
+                return sum + part.1 * (c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4))
+            }
+        }
+        try keepingSettings {
+            for theme in [AppTheme.pastelGreen, .warmPaper, .trueDark] {
+                try withReadingSettings(theme, fontSize: 18, family: .inter) { themes in
+                    let window = UIWindow(windowScene: scene)
+                    window.frame = CGRect(x: 0, y: 0, width: 466, height: 420)
+                    window.rootViewController = UIHostingController(rootView: NumberPanel(title: "Versículo", numbers: Array(1...20), current: 1) { _ in }
+                        .environment(themes).environment(\.horizontalSizeClass, .compact))
+                    window.traitOverrides.accessibilityContrast = .high
+                    window.isHidden = false
+                    defer { close(window) }
+                    spin(seconds: 4) { numbers("Versículo", in: window).count == 20 }
+                    spin(seconds: 0.8)
+                    let circle = frame(of: try XCTUnwrap(numbers("Versículo", in: window).first { $0.number == 8 }).node, in: window)
+                    let picture = try pixels(window)
+                    @MainActor func at(_ y: CGFloat) -> Double {
+                        let i = (Int(y) * picture.width + Int(circle.midX)) * 4
+                        return light(picture.bytes[i..<(i + 3)])
+                    }
+                    let panel = at(circle.midY - 23 - 4)
+                    let edge = (-3...3).map { at(circle.midY - 23 + CGFloat($0)) }.max { abs($0 - panel) < abs($1 - panel) } ?? panel
+                    try saveSnapshot(window, named: "contrast-\(theme.rawValue)")
+                    XCTAssertGreaterThan((max(edge, panel) + 0.05) / (min(edge, panel) + 0.05), 3, "\(theme.rawValue)")
+                }
+            }
+        }
+    }
+
+    func test_booksPanel_asTallAsTheScreen_isTheThemesPaper() throws {
+        // On its side the phone has no room for the books' sheet, and there iOS puts plain white,
+        // or black, in place of its glass: over cream or green it looked like another app's.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.warmPaper, fontSize: 18, family: .inter) { themes in
+                let screen = try hostBibleScreen(Self.placeholderChapter(verses: 40, words: 8...30), themes: themes, posture: Posture(wide: false),
+                                                 size: CGSize(width: 762, height: 460))
+                defer { close(screen.window) }
+                let window = screen.window
+                spin(seconds: 6) { button("Elegir libro: Mateo", in: window) != nil }
+                spin(seconds: 1)
+                XCTAssertTrue(try XCTUnwrap(button("Elegir libro: Mateo", in: window)).accessibilityActivate())
+                spin(seconds: 4) { button("Cerrar", in: window) != nil }
+                spin(seconds: 1.2)
+                try saveSnapshot(window, named: "books-on-its-side")
+                try assertPaper(over: window, themes, "as tall as the screen")
+            }
+        }
+    }
+
+    func test_versesPanel_onAPhone_opensTallEnoughForAllOfThem() throws {
+        // It is laid out once as wide as the window before it is a sheet. With more numbers to a
+        // row there it asked for fewer rows, and kept that height: 31 verses opened two rows short.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 18, family: .inter) { themes in
+                let screen = try hostBibleScreen(Self.placeholderChapter(verses: 31, words: 8...30), themes: themes, posture: Posture(wide: false),
+                                                 size: CGSize(width: 466, height: 678))
+                defer { close(screen.window) }
+                let window = screen.window
+                spin(seconds: 6) { button("Elegir versículo: 1", in: window) != nil }
+                spin(seconds: 1)
+                let offered = try open("Elegir versículo: 1", offering: "Versículo", in: window)
+                try saveSnapshot(window, named: "verses-on-a-phone")
+                XCTAssertEqual(offered.count, 31)
+                func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                let panel = try XCTUnwrap(window.rootViewController?.presentedViewController)
+                let scroll = try XCTUnwrap(all(panel.view).compactMap { $0 as? UIScrollView }.max { $0.bounds.height < $1.bounds.height })
+                let room = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+                XCTAssertLessThanOrEqual(scroll.contentSize.height, room + 1, "all of them without scrolling")
+                XCTAssertGreaterThan(scroll.contentSize.height, room - 60, "and hardly any room left under them")
+                try assertGlass(over: window, themes, "it got the height it asked for")
+            }
+        }
+    }
+
+    /// A references module of the test's own, found by `store`; `note` is on Mateo 23:1.
+    private func addReferences(_ note: String, to store: ModuleStore) throws -> String {
+        let module = store.modulesDirectory.appendingPathComponent("Prueba de referencias \(UUID().uuidString).cmti")
+        addTeardownBlock { try? FileManager.default.removeItem(at: module) }
+        try DatabaseQueue(path: module.path).write { d in
+            try d.execute(sql: "CREATE TABLE Details (Title TEXT, Abbreviation TEXT, Version INT)")
+            try d.execute(sql: "INSERT INTO Details VALUES ('Referencias de prueba', 'PRB', 1)")
+            try d.execute(sql: "CREATE TABLE VerseCommentary (Book INT, ChapterBegin INT, VerseBegin INT, ChapterEnd INT, VerseEnd INT, Comments TEXT)")
+            try d.execute(sql: "INSERT INTO VerseCommentary VALUES (40, 23, 1, 23, 1, ?)", arguments: [note])
+        }
+        var found = false
+        Task {
+            await store.rescan()
+            found = true
+        }
+        spin(seconds: 10) { found }
+        return try XCTUnwrap(store.modules.first { $0.filename == module.lastPathComponent }?.path, "the module was found")
+    }
+
+    func test_references_openBesideTheirButton_andAReferenceOpensInside() throws {
+        // On the inner display they came up in the middle of the screen, and a reference went on
+        // top of them as a second sheet.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                for (book, wide) in [(true, true), (false, true), (false, false)] {
+                    let what = "\(book ? "book" : "list"), \(wide ? "inner display" : "narrow window")"
+                    UserDefaults.standard.set(book, forKey: BookLayoutPolicy.enabledKey)
+                    let verses = Self.placeholderChapter(verses: 40, words: 8...14)
+                    let screen = try hostBibleScreen(verses, themes: themes, posture: Posture(wide: wide))
+                    defer { close(screen.window) }
+                    let window = screen.window, session = screen.session
+                    session.activeCrossReferencePath = try addReferences("<p>Mt 5:3</p>", to: screen.store)
+                    // (Looking for modules may choose another Bible, and with it another chapter.)
+                    session.activeBiblePath = screen.modulePath.path
+                    session.goTo(book: 40, chapter: 23, verse: 1)
+                    screen.store.chapterCache.store(verses, path: screen.modulePath.path, book: 40, chapter: 23)
+                    spin(seconds: 6) { button("Referencias cruzadas", in: window) != nil }
+                    spin(seconds: 1.5)
+                    window.makeKeyAndVisible()
+                    let tool = try XCTUnwrap(button("Referencias cruzadas", in: window), what)
+                    let toolFrame = frame(of: tool, in: window)
+                    XCTAssertTrue(tool.accessibilityActivate())
+                    spin(seconds: 4) { !session.crossReferenceEntries.isEmpty && window.rootViewController?.presentedViewController != nil }
+                    spin(seconds: 1)
+                    XCTAssertEqual(session.crossReferenceEntries.count, 1, "\(what): its note was read")
+                    let panel = try XCTUnwrap(window.rootViewController?.presentedViewController, what)
+                    XCTAssertEqual(panel.modalPresentationStyle == .popover, wide, "\(what): beside its button where there is room, a sheet elsewhere")
+                    if wide {
+                        let anchor = try XCTUnwrap(panel.popoverPresentationController)
+                        let place = try XCTUnwrap(anchor.sourceView).convert(anchor.sourceRect, to: window)
+                        XCTAssertTrue(place.insetBy(dx: -6, dy: -6).contains(CGPoint(x: toolFrame.midX, y: toolFrame.midY)), "\(what): at its button, \(place)")
+                    }
+                    try saveSnapshot(window, named: "references-\(book)-\(wide)")
+                    let stack = try XCTUnwrap(navigationControllers(in: panel).first, "\(what): one place after another")
+                    XCTAssertEqual(stack.viewControllers.count, 1)
+                    let links = Self.accessibilityNodes(in: window).filter { $0.accessibilityTraits.contains(.link) }
+                    // With a finger: the words can be selected, and what selects them lies over them.
+                    guard let finger = SyntheticFinger(window: window) else { throw XCTSkip("no touch synthesis on this system") }
+                    let reference = try XCTUnwrap(Self.accessibilityNodes(in: window).first { $0.accessibilityLabel == "Mt 5:3" }, "\(what): the note")
+                    let words = frame(of: reference, in: window)
+                    finger.tap(at: CGPoint(x: words.minX + 24, y: words.midY))
+                    spin(seconds: 3) { stack.viewControllers.count == 2 }
+                    spin(seconds: 0.8)
+                    XCTAssertEqual(stack.viewControllers.count, 2, "\(what): it opens in the same panel")
+                    XCTAssertNil(panel.presentedViewController, "\(what): and nothing on top of it")
+                    XCTAssertEqual([session.book, session.chapter, session.verse], [40, 23, 1], "\(what): the reader has not moved")
+                    try saveSnapshot(window, named: "references-opened-\(book)-\(wide)")
+                    stack.popViewController(animated: false)
+                    spin(seconds: 1.2)
+                    XCTAssertEqual(stack.viewControllers.count, 1)
+                    XCTAssertEqual(session.crossReferenceEntries.count, 1, "\(what): and back to the notes")
+                    XCTAssertNotNil(window.rootViewController?.presentedViewController, what)
+                }
+            }
+        }
+    }
+
+    func test_aChapterReadFromItsModule_opensAtTheReadersVerse() throws {
+        // «Cargando capítulo…» stands in the list's place meanwhile, and the list after it is a
+        // new one: Salmos 119:150, chosen in Recientes, opened at verse 1. So did the app.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                for book in [false, true] {
+                    let what = book ? "book" : "list"
+                    UserDefaults.standard.set(book, forKey: BookLayoutPolicy.enabledKey)
+                    let screen = try hostBibleScreen(Self.placeholderChapter(verses: 60, words: 8...30), themes: themes, verse: 45, chaptersInFile: [23, 5])
+                    defer { close(screen.window) }
+                    let window = screen.window
+                    spin(seconds: 6) { versesOnScreen(window).contains(45) }
+                    spin(seconds: 0.6)
+                    XCTAssertTrue(versesOnScreen(window).contains(45), "\(what), as the app opens: \(versesOnScreen(window))")
+                    XCTAssertNil(screen.store.chapterCache.verse(for: screen.modulePath.path, book: 40, chapter: 5), "the next one is read from the module")
+                    screen.session.goTo(book: 40, chapter: 5, verse: 50)
+                    spin(seconds: 6) { button("Elegir capítulo: 5", in: window) != nil && versesOnScreen(window).contains(50) }
+                    spin(seconds: 0.6)
+                    XCTAssertTrue(versesOnScreen(window).contains(50), "\(what), another chapter: \(versesOnScreen(window))")
+                }
+            }
+        }
+    }
+
+    func test_list_backFromAnotherTab_standsWhereTheReaderLeftIt() throws {
+        // It opens at the verse of the passage button, but only the first time.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                UserDefaults.standard.set(false, forKey: BookLayoutPolicy.enabledKey)
+                let posture = Posture()
+                posture.inTabs = true
+                let screen = try hostBibleScreen(Self.placeholderChapter(verses: 60, words: 8...30), themes: themes, posture: posture, verse: 20)
+                defer { close(screen.window) }
+                let window = screen.window
+                spin(seconds: 6) { versesOnScreen(window).contains(20) }
+                spin(seconds: 0.6)
+                let finger = try XCTUnwrap(SyntheticFinger(window: window))
+                for _ in 1...3 {
+                    finger.swipe(from: CGPoint(x: 300, y: 560), by: CGVector(dx: 0, dy: -420))
+                    spin(seconds: 0.4)
+                }
+                spin(seconds: 2)
+                let left = versesOnScreen(window)
+                XCTAssertFalse(left.contains(20), "read on from there: \(left)")
+                posture.tab = 1
+                spin(seconds: 1)
+                XCTAssertFalse(versesOnScreen(window).contains(left[1]), "another tab is on screen")
+                posture.tab = 0
+                spin(seconds: 1.5)
+                XCTAssertEqual(versesOnScreen(window), left)
+            }
+        }
+    }
+
+    func test_foldedOrTurned_theReaderKeepsTheirVerse() throws {
+        // The list kept its offset in points while its lines grew or shrank (Salmo 119, closed
+        // and turned: from verse 143 to 172), and the book opened wherever that left it.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        let screenRight = scene.windows.map(\.safeAreaInsets.right).max() ?? 0
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 18, family: .inter) { themes in
+                UserDefaults.standard.set(true, forKey: BookLayoutPolicy.enabledKey)
+                let posture = Posture(wide: false)
+                posture.sideways = false
+                let upright = CGSize(width: 382 + screenRight, height: 678)
+                let screen = try hostBibleScreen(Self.placeholderChapter(verses: 120, words: 8...30), themes: themes, posture: posture, size: upright)
+                defer { close(screen.window) }
+                let window = screen.window
+                spin(seconds: 6) { !versesOnScreen(window).isEmpty }
+                spin(seconds: 1)
+                screen.session.selectVerse(80)
+                spin(seconds: 3) { versesOnScreen(window).contains(80) }
+                spin(seconds: 1)
+                let first = try XCTUnwrap(versesOnScreen(window).first)
+                XCTAssertGreaterThan(first, 60)
+                try saveSnapshot(window, named: "place-1-upright")
+                @MainActor func turn(to size: CGSize, wide: Bool, sideways: Bool) {
+                    posture.wide = wide
+                    posture.sideways = sideways
+                    window.frame.size = size
+                    spin(seconds: 2.5)
+                }
+                // (A window as large as the screen turned on its side is turned back by the system.)
+                turn(to: CGSize(width: 600 + screenRight, height: 470), wide: false, sideways: true)
+                XCTAssertGreaterThan(window.bounds.width, window.bounds.height, "it did turn")
+                try saveSnapshot(window, named: "place-2-sideways")
+                XCTAssertEqual(try XCTUnwrap(versesOnScreen(window).first), first, accuracy: 1, "closed, turned on its side")
+                turn(to: upright, wide: false, sideways: false)
+                XCTAssertEqual(try XCTUnwrap(versesOnScreen(window).first), first, accuracy: 1, "and back")
+                turn(to: Self.innerDisplayOpen, wide: true, sideways: true)
+                spin(seconds: 4) { Self.bookFooter(in: window) != nil }
+                try saveSnapshot(window, named: "place-3-book")
+                XCTAssertNotNil(Self.bookFooter(in: window), "opened: the book")
+                XCTAssertTrue(versesOnScreen(window).contains(first), "at the pages of verse \(first): \(versesOnScreen(window))")
+            }
+        }
+    }
+
+    /// Holds the verse at `point` and gives what came up. The simulator can stall on a process's
+    /// first touch, down and up then arriving together: so more than one try.
+    private func hold(_ finger: SyntheticFinger, at point: CGPoint, in window: UIWindow) throws -> UIViewController {
+        for _ in 0..<3 where window.rootViewController?.presentedViewController == nil {
+            finger.hold(at: point, seconds: 0.8)
+            spin(seconds: 2) { window.rootViewController?.presentedViewController != nil }
+        }
+        spin(seconds: 0.8)
+        return try XCTUnwrap(window.rootViewController?.presentedViewController, "a hold brings up the verse's panel")
+    }
+
+    func test_heldVerse_opensItsPanelBesideIt_andClosesWhenThePhoneTurns() throws {
+        // On the inner display it came up from the foot of the screen, far from the finger, and
+        // greyed out both pages.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                for (book, wide) in [(true, true), (false, true), (false, false)] {
+                    let what = "\(book ? "book" : "list"), \(wide ? "inner display" : "narrow window")"
+                    UserDefaults.standard.set(book, forKey: BookLayoutPolicy.enabledKey)
+                    let posture = Posture(wide: wide)
+                    let screen = try hostBibleScreen(Self.placeholderChapter(verses: 40, words: 8...14), themes: themes, posture: posture)
+                    defer { close(screen.window) }
+                    screen.window.makeKeyAndVisible()
+                    spin(seconds: 2)
+                    guard let finger = SyntheticFinger(window: screen.window) else { throw XCTSkip("no touch synthesis on this system") }
+                    // In the list one low on the page: a verse that is tapped glides to the middle.
+                    let number = book ? 3 : 8
+                    @MainActor func node() -> NSObject? { Self.accessibilityNodes(in: screen.window).first { $0.accessibilityLabel?.hasPrefix("\(number). ") == true } }
+                    spin(seconds: 5) { node() != nil }
+                    try saveSnapshot(screen.window, named: "held-verse-\(book)-\(wide)-before")
+                    let verse = try XCTUnwrap(node(), "\(what): verse \(number) is on screen")
+                    let text = screen.window.convert(verse.accessibilityFrame, from: screen.window.screen.coordinateSpace)
+                    func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                    let list = all(screen.window).compactMap { $0 as? UIScrollView }.max { $0.contentSize.height < $1.contentSize.height }
+                    let stood = list?.contentOffset.y
+                    XCTAssertEqual(list == nil, book, "\(what): is what is on screen")
+                    if !book { XCTAssertGreaterThan(text.midY, 400, "\(what): low on the page") }
+                    let panel = try hold(finger, at: CGPoint(x: min(text.midX, 400), y: text.midY), in: screen.window)
+                    XCTAssertEqual(screen.session.verse, number, what)
+                    XCTAssertEqual(panel.modalPresentationStyle == .popover, wide, "\(what): beside the verse where there is room, a sheet elsewhere")
+                    guard wide else { continue }
+                    let anchor = try XCTUnwrap(panel.popoverPresentationController)
+                    let place = try XCTUnwrap(anchor.sourceView).convert(anchor.sourceRect, to: screen.window)
+                    XCTAssertTrue(place.insetBy(dx: -1, dy: -1).contains(text), "\(what): it points at the verse, \(place) round \(text)")
+                    XCTAssertLessThan(place.height, text.height + 30, "\(what): and at that one only")
+                    XCTAssertEqual(list?.contentOffset.y ?? 0, stood ?? 0, accuracy: 0.5, "\(what): the verse stays where it is pointed at")
+                    try saveSnapshot(screen.window, named: "held-verse-\(book ? "book" : "list")")
+                    // The verse stands somewhere else once the phone has turned.
+                    posture.sideways.toggle()
+                    spin(seconds: 2) { screen.window.rootViewController?.presentedViewController == nil }
+                    XCTAssertNil(screen.window.rootViewController?.presentedViewController, "\(what): turned, it closes")
+                }
+            }
+        }
+    }
+
+    func test_verseRunningOverThePage_answersAFingerThere_andItsPanelPointsAtWhatShows() throws {
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 24, family: .inter) { themes in
+                UserDefaults.standard.set(true, forKey: BookLayoutPolicy.enabledKey)
+                // Verse 2 fills the foot of the first page, all of the second, and goes on.
+                var verses = Self.placeholderChapter(verses: 3, words: 4...6)
+                verses[1] = Self.placeholderVerse(2, words: 700, seed: 3)
+                let screen = try hostBibleScreen(verses, themes: themes)
+                defer { close(screen.window) }
+                // Its right page on the simulator's screen (466 pt wide, folded), where touches land.
+                screen.window.frame.origin.x = -485
+                screen.window.makeKeyAndVisible()
+                spin(seconds: 2.5)
+                guard let finger = SyntheticFinger(window: screen.window) else { throw XCTSkip("no touch synthesis on this system") }
+                let middle = CGPoint(x: 675, y: 330)
+                for _ in 0..<3 where screen.session.verse != 2 {
+                    finger.tap(at: middle)
+                    spin(seconds: 1) { screen.session.verse == 2 }
+                }
+                XCTAssertEqual(screen.session.verse, 2, "a tap on the lines carried over selects their verse")
+                let panel = try hold(finger, at: middle, in: screen.window)
+                let anchor = try XCTUnwrap(panel.popoverPresentationController)
+                let place = try XCTUnwrap(anchor.sourceView).convert(anchor.sourceRect, to: screen.window)
+                XCTAssertTrue(screen.window.bounds.insetBy(dx: -1, dy: -1).contains(place), "it points inside the screen: \(place)")
+                XCTAssertGreaterThan(place.height, 300)
+                XCTAssertTrue(place.contains(middle), "at the page that was held")
+                try saveSnapshot(screen.window, named: "held-verse-long")
+            }
+        }
+    }
+
     func test_highlightSheet_copyButton_inTheBar_sheetKeepsItsHeight() throws {
         // «Copiar versículo» sits in the long-press sheet's bar, not in its body: with and
         // without it the sheet is the same height, so nothing new can be cut off.
@@ -956,9 +2444,39 @@ final class BookSpreadRenderTests: XCTestCase {
                     }
                 }
                 XCTAssertFalse(bars.isEmpty, "the sheet has its navigation bar")
+                XCTAssertEqual(bars.compactMap { $0.topItem?.title }, ["Mateo 23:5"], "titled with the verse's place")
                 XCTAssertEqual(labels.contains("Copiar versículo"), copy != nil, "copy button in the bar: \(labels)")
             }
             XCTAssertEqual(heights.first ?? 0, heights.last ?? 1, accuracy: 0.5, "the copy button adds no height")
+        }
+    }
+
+    func test_highlightSheet_opensWithNothingCutOff() throws {
+        // Its content was taller than the sheet: «Romanos 8:1» stood half under the bar.
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            throw XCTSkip("no window scene in the test host")
+        }
+        for fontSize in [18.0, 24, 32] {
+            try withReadingSettings(.pastelRose, fontSize: fontSize, family: .inter) { themes in
+                let root = Color.clear
+                    .sheet(isPresented: .constant(true)) {
+                        HighlightSheet(reference: "1 Tesalonicenses 5:16", current: .yellow, copyText: "x", onPick: { _ in }, onOpenCommentary: {})
+                    }
+                    .environment(themes)
+                let window = UIWindow(windowScene: scene)
+                window.frame = CGRect(origin: .zero, size: Self.innerDisplayOpen)
+                window.rootViewController = UIHostingController(rootView: root)
+                window.isHidden = false
+                defer { close(window) }
+                spin(seconds: 2)
+                let presented = try XCTUnwrap(window.rootViewController?.presentedViewController, "the sheet is up")
+                func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                let scroll = try XCTUnwrap(all(presented.view).compactMap { $0 as? UIScrollView }.first, "its content")
+                let room = scroll.bounds.height - scroll.adjustedContentInset.top - scroll.adjustedContentInset.bottom
+                XCTAssertGreaterThan(scroll.contentSize.height, 100, "size \(fontSize): there is content to measure")
+                XCTAssertLessThanOrEqual(scroll.contentSize.height, room + 0.5, "size \(fontSize): it all shows without scrolling")
+                XCTAssertLessThan(room - scroll.contentSize.height, 12, "size \(fontSize): and no empty foot under it")
+            }
         }
     }
 
@@ -1071,29 +2589,46 @@ final class BookSpreadRenderTests: XCTestCase {
 
     /// `BibleView` as on the inner display held open (a wide window), reading Mateo 23 from
     /// placeholder verses put in the chapter cache under an empty stand-in module file.
-    private func hostBibleScreen(_ verses: [VerseRow], themes: ThemeManager) throws -> HostedScreen {
+    /// `posture`: to turn the phone, or fold it, while it is up. `chaptersInFile`: a real module
+    /// with those chapters of Mateo in it, and nothing in the cache.
+    private func hostBibleScreen(
+        _ verses: [VerseRow], themes: ThemeManager, posture: Posture? = nil, verse: Int = 1, size: CGSize = innerDisplayOpen,
+        chaptersInFile: [Int] = []
+    ) throws -> HostedScreen {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             throw XCTSkip("no window scene in the test host")
         }
         let modulePath = FileManager.default.temporaryDirectory.appendingPathComponent("Prueba-\(UUID().uuidString).bbli")
-        XCTAssertTrue(FileManager.default.createFile(atPath: modulePath.path, contents: Data()))
         addTeardownBlock { try? FileManager.default.removeItem(at: modulePath) }
         let store = ModuleStore()
-        store.chapterCache.store(verses, path: modulePath.path, book: 40, chapter: 23)
+        if chaptersInFile.isEmpty {
+            XCTAssertTrue(FileManager.default.createFile(atPath: modulePath.path, contents: Data()))
+            store.chapterCache.store(verses, path: modulePath.path, book: 40, chapter: 23)
+        } else {
+            try DatabaseQueue(path: modulePath.path).write { db in
+                try db.execute(sql: "CREATE TABLE Details (Title TEXT, Abbreviation TEXT, Version INT)")
+                try db.execute(sql: "INSERT INTO Details VALUES ('Biblia de prueba', 'PRB', 1)")
+                try db.execute(sql: "CREATE TABLE Bible (Book INT, Chapter INT, Verse INT, Scripture TEXT)")
+                for chapter in chaptersInFile {
+                    for row in verses {
+                        try db.execute(sql: "INSERT INTO Bible VALUES (40, ?, ?, ?)", arguments: [chapter, row.verse, row.plain])
+                    }
+                }
+            }
+        }
         let session = StudySession()
         session.store = store
         session.activeBiblePath = modulePath.path
         session.book = 40
         session.chapter = 23
-        session.verse = 1
-        let root = BibleView()
-            .environment(\.espadaWideWindow, true)
+        session.verse = verse
+        let root = PosturedBible(posture: posture ?? Posture())
             .environment(store)
             .environment(session)
             .environment(themes)
             .environment(ChromeScrollController())
         let window = UIWindow(windowScene: scene)
-        window.frame = CGRect(origin: .zero, size: Self.innerDisplayOpen)
+        window.frame = CGRect(origin: .zero, size: size)
         window.rootViewController = UIHostingController(rootView: root)
         window.isHidden = false
         return HostedScreen(window: window, session: session, store: store, modulePath: modulePath)
@@ -1112,20 +2647,6 @@ final class BookSpreadRenderTests: XCTestCase {
         spin(seconds: 5) { state.pagination != nil }
         spin(seconds: 0.6)
         return try XCTUnwrap(state.pagination, "the spread never laid out: the hidden measuring pass sent no heights")
-    }
-
-    /// Runs `body`, then puts every `espada.` setting back as it was: a turn over a chapter's
-    /// edge saves the place and the recent verses, as in the app.
-    private func keepingSettings(_ body: () throws -> Void) rethrows {
-        let defaults = UserDefaults.standard
-        let saved = defaults.dictionaryRepresentation().filter { $0.key.hasPrefix("espada.") }
-        defer {
-            let now = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("espada.") }
-            for key in Set(now).union(saved.keys) {
-                if let value = saved[key] { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
-            }
-        }
-        try body()
     }
 
     private func close(_ window: UIWindow) {
@@ -1302,6 +2823,40 @@ final class BookSpreadRenderTests: XCTestCase {
 }
 
 /// The Bible tab as `RootView` shows it, without the other tabs.
+/// How the phone is held, as `espadaWideWindowFlag()` tells the app.
+@Observable @MainActor
+private final class Posture {
+    var wide: Bool
+    var sideways = true
+    /// With another tab beside it, and which one is on screen.
+    var inTabs = false
+    var tab = 0
+    init(wide: Bool = true) { self.wide = wide }
+}
+
+private struct PosturedBible: View {
+    @Bindable var posture: Posture
+
+    var body: some View {
+        Group {
+            if posture.inTabs {
+                TabView(selection: $posture.tab) {
+                    BibleView()
+                        .tabItem { Label("Biblia", systemImage: "book") }
+                        .tag(0)
+                    Color.clear
+                        .tabItem { Label("Comentario", systemImage: "text.book.closed") }
+                        .tag(1)
+                }
+            } else {
+                BibleView()
+            }
+        }
+        .environment(\.espadaWideWindow, posture.wide)
+        .environment(\.espadaSidewaysWindow, posture.sideways)
+    }
+}
+
 private struct RootViewlessBible: View {
     var body: some View {
         TabView {
@@ -1383,8 +2938,12 @@ private final class SyntheticFinger {
     }
 
     func tap(at point: CGPoint) {
+        hold(at: point, seconds: 0.06)
+    }
+
+    func hold(at point: CGPoint, seconds: TimeInterval) {
         send(.down, at: point)
-        Self.wait(0.06)
+        Self.wait(seconds)
         send(.up, at: point)
         Self.wait(0.05)
     }

@@ -27,11 +27,24 @@ final class BookReaderState {
     /// pages laid out before the insets are known would be laid out again a moment later,
     /// and could land on another spread.
     var windowInsets: UIEdgeInsets?
+    /// Where the pages stand and how far into the book they are (0…1), for what is drawn under
+    /// them (`BookPagesLayer`). Kept here so the paper stays on the table while a chapter loads.
+    var pageGeometry: BookSpreadGeometry?
+    var bookProgress: Double = 0
     /// Page turns use the chapter swipe's morph, so a page and a chapter feel the same.
     let swipe = ChapterSwipeMorphController()
 
-    /// Top verse of the scrolling list, so the book opens where the reader was.
-    @ObservationIgnored var listTopVerse: Int?
+    /// The verses that stood at the top of the scrolling list in the last moments, newest last.
+    @ObservationIgnored private var listTops: [(verse: Int, time: TimeInterval)] = []
+    /// The verses the scrolling list shows, and the list itself.
+    @ObservationIgnored private var listVerses: [Int] = []
+    @ObservationIgnored weak var list: UIScrollView?
+    /// The window is changing size (the phone folds or turns). The list keeps its offset in
+    /// points, which is another verse now: what it shows is not the reader's place until it has
+    /// been put back.
+    @ObservationIgnored private var listIsResizing = false
+    /// The list may show its new layout this long before the window says it changed.
+    private static let resizeNotice: TimeInterval = 0.25
     /// Set as the book closes: where the list opens, for that chapter only.
     @ObservationIgnored private var listHandoff: (chapter: String?, verse: Int)?
 
@@ -273,6 +286,47 @@ final class BookReaderState {
         show(spread: target)
     }
 
+    /// Where the scrolling list is being read, through any change of its window.
+    var listTopVerse: Int? { listTops.last?.verse }
+
+    /// The list shows these verses.
+    func listShows(_ verses: [Int], at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        listVerses = verses
+        guard !listIsResizing, let top = verses.min() else { return }
+        if let settled = listTops.lastIndex(where: { $0.time < time - Self.resizeNotice }) {
+            listTops.removeFirst(settled)
+        }
+        listTops.append((top, time))
+    }
+
+    /// A verse on screen in the list, or cut by its edge.
+    func listIsNear(_ verse: Int) -> Bool {
+        guard let first = listVerses.min(), let last = listVerses.max() else { return false }
+        return verse >= first - 1 && verse <= last + 1
+    }
+
+    /// The list has been put at a verse (nil: another chapter, it has no place there yet).
+    func placeList(at verse: Int?, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if verse == nil { listVerses = [] }
+        listTops = verse.map { [($0, time)] } ?? []
+        listIsResizing = false
+    }
+
+    /// The window has another size: the place is the one the list had a moment before.
+    func windowResizes(at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard !listIsResizing else { return }
+        let place = listTops.last { $0.time < time - Self.resizeNotice } ?? listTops.first
+        listTops = place.map { [$0] } ?? []
+        listIsResizing = true
+    }
+
+    /// The window has settled: the verse to put back at the list's top, if its size had changed.
+    func placeAfterResize() -> Int? {
+        guard listIsResizing else { return nil }
+        listIsResizing = false
+        return listTopVerse
+    }
+
     /// The book closes: the scrolling list should open where the book was. A turn still
     /// waiting for its chapter ends with the book.
     func handOffToList() {
@@ -304,10 +358,11 @@ struct BookSpreadView: View {
     @Environment(StudySession.self) private var session
     @Environment(ThemeManager.self) private var themes
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(BookLook.storageKey) private var look = BookLook.standard
 
     let state: BookReaderState
     let studyMode: Bool
-    let onHighlight: (Int) -> Void
+    let onHighlight: (HeldVerse) -> Void
 
     /// Spacing between blocks before the page bottoms are levelled: the list's.
     private static let blockSpacing: CGFloat = 2
@@ -348,18 +403,20 @@ struct BookSpreadView: View {
                 topInset: windowInsets.top,
                 bottomInset: windowInsets.bottom,
                 fold: Self.fold(in: proxy, size: size),
-                fontSize: fontSize
+                fontSize: fontSize,
+                outerClearance: look.outerClearance
             )
             let column = geometry.columnSize
             // Carries whether the window's insets are known: when they arrive, the key
             // changes, so the measured blocks are sent again and the chapter laid out.
-            let measureKey = "\(presentedKey ?? "")#\(Int(column.width))x\(Int(column.height))#\(studyMode)#\(state.windowInsets != nil)"
+            // The look too: each opens a chapter in its own way, some taller.
+            let measureKey = "\(presentedKey ?? "")#\(Int(column.width))x\(Int(column.height))#\(studyMode)#\(look.rawValue)#\(state.windowInsets != nil)"
             let probe = BookGeometryProbe.isEnabled ? Self.probeLine(proxy, geometry, windowInsets) : ""
             let rows = rowsByVerse
 
             spread(geometry, rows: rows)
                 .background(alignment: .topLeading) {
-                    measuringColumn(width: column.width, key: measureKey, rows: rows)
+                    measuringColumn(size: column, key: measureKey, rows: rows)
                 }
                 .onPreferenceChange(BookBlockMeasuresKey.self) { measured in
                     apply(measured, key: measureKey, columnHeight: column.height, fontSize: fontSize)
@@ -367,6 +424,14 @@ struct BookSpreadView: View {
                 .onChange(of: probe, initial: true) { _, line in
                     BookGeometryProbe.record(line)
                 }
+                .onChange(of: geometry, initial: true) { _, geometry in
+                    state.pageGeometry = geometry
+                }
+                // Only once the chapter has its pages: without them it counted as read.
+                .onChange(of: state.pages(for: presentedKey) == nil ? nil : progress, initial: true) { _, percent in
+                    if let percent { state.bookProgress = Double(percent) / 100 }
+                }
+                .environment(\.bookLook, look)
                 .ignoresSafeArea()
         }
         .background {
@@ -375,15 +440,8 @@ struct BookSpreadView: View {
             }
             .accessibilityHidden(true)
         }
-        .onChange(of: session.verse) { _, verse in
-            // Only inside the chapter on screen: a turn to another chapter moves the
-            // verse before that chapter's pages exist.
-            guard let shown = BookPagination.location(fromPresentedKey: presentedKey),
-                  shown.book == session.book, shown.chapter == session.chapter else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                state.reveal(verse: verse, chapter: presentedKey)
-            }
-        }
+        .onChange(of: session.verse) { _, _ in showVerse() }
+        .onChange(of: session.placeAsked) { _, _ in showVerse() }
         .onChange(of: requestedKey) { _, requested in
             // Back at the chapter on screen before a turn away from it landed (a chevron,
             // the picker): nothing will load, so the turn ends and the page comes back.
@@ -392,6 +450,27 @@ struct BookSpreadView: View {
                 settleMorph()
             }
         }
+    }
+
+    /// The pages of the verse in hand. Only inside the chapter on screen: a turn to another
+    /// chapter moves the verse before that chapter's pages exist.
+    private func showVerse() {
+        guard let shown = BookPagination.location(fromPresentedKey: presentedKey),
+              shown.book == session.book, shown.chapter == session.chapter else { return }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            state.reveal(verse: session.verse, chapter: presentedKey)
+        }
+    }
+
+    /// How far into the book the spread is, in percent.
+    private var progress: Int {
+        let location = shownLocation
+        return BookPagination.bookProgress(
+            chapter: location.chapter,
+            chapters: BibleBooks.book(number: location.book)?.chapters ?? 1,
+            spread: state.spread,
+            spreadCount: state.pages(for: presentedKey)?.spreadCount ?? 1
+        )
     }
 
     // MARK: Pages
@@ -414,7 +493,7 @@ struct BookSpreadView: View {
             if let pages {
                 let pair = pages.columns(ofSpread: state.spread)
                 Group {
-                    if pair.left != nil {
+                    if showsHead(pair.left) {
                         runningHead(
                             BookPagination.runningHead(
                                 bookName: name,
@@ -422,10 +501,11 @@ struct BookSpreadView: View {
                                 verses: BookPagination.verseRange(of: pair.left)
                             ),
                             over: geometry.leftColumn,
-                            top: geometry.headTop
+                            top: geometry.headTop + look.headDrop,
+                            outer: .leading
                         )
                     }
-                    if pair.right != nil {
+                    if showsHead(pair.right) {
                         runningHead(
                             BookPagination.runningHead(
                                 bookName: name,
@@ -433,7 +513,8 @@ struct BookSpreadView: View {
                                 verses: BookPagination.verseRange(of: pair.right)
                             ),
                             over: geometry.rightColumn,
-                            top: geometry.headTop
+                            top: geometry.headTop + look.headDrop,
+                            outer: .trailing
                         )
                     }
                 }
@@ -461,6 +542,7 @@ struct BookSpreadView: View {
         .espadaChapterSwipeMorph(
             controller: state.swipe,
             reduceMotion: reduceMotion,
+            travel: look.turnTravel,
             nextActionName: "Página siguiente",
             previousActionName: "Página anterior"
         ) { decision in
@@ -508,11 +590,16 @@ struct BookSpreadView: View {
     }
 
     @ViewBuilder
-    private func block(_ id: Int, rows: [Int: VerseRow], location: (book: Int, chapter: Int)) -> some View {
+    private func block(
+        _ id: Int,
+        rows: [Int: VerseRow],
+        location: (book: Int, chapter: Int),
+        measuring: Bool = false
+    ) -> some View {
         if id == BookPagination.openerID {
             BookChapterOpener(bookName: BibleBooks.name(for: location.book), chapter: location.chapter)
         } else if let row = rows[id] {
-            VerseBlockView(row: row, studyMode: studyMode, onHighlight: onHighlight)
+            VerseBlockView(row: row, studyMode: studyMode, measuring: measuring, onHighlight: onHighlight)
         }
     }
 
@@ -534,7 +621,7 @@ struct BookSpreadView: View {
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(themes.theme.secondaryText)
-                    .contentShape(Rectangle().inset(by: -10))
+                    .comfortableTaps(square: true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Limpiar selección")
@@ -555,7 +642,14 @@ struct BookSpreadView: View {
         .transition(.opacity)
     }
 
-    private func runningHead(_ text: String, over column: CGRect, top: CGFloat) -> some View {
+    /// A printed page that opens a chapter carries no running head: the opening says it, larger.
+    private func showsHead(_ column: BookPagination.Column?) -> Bool {
+        guard let column else { return false }
+        return look == .actual || !column.ids.contains(BookPagination.openerID)
+    }
+
+    /// `outer`: the page's outer side, where a printed page sets its head.
+    private func runningHead(_ text: String, over column: CGRect, top: CGFloat, outer: Alignment) -> some View {
         Text(text)
             .font(BibleFont.semiBold(size: 11, family: themes.readingFontFamily))
             .textCase(.uppercase)
@@ -563,7 +657,8 @@ struct BookSpreadView: View {
             .foregroundStyle(themes.theme.secondaryText)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
-            .frame(width: column.width, height: BookSpreadGeometry.headHeight)
+            .padding(.horizontal, edgeInset)
+            .frame(width: column.width, height: BookSpreadGeometry.headHeight, alignment: look == .imprenta ? outer : .center)
             .offset(x: column.minX, y: top)
             .allowsHitTesting(false)
             .accessibilityAddTraits(.isHeader)
@@ -578,29 +673,54 @@ struct BookSpreadView: View {
         let remaining = BookPagination.remainingLabel(
             pages: BookPagination.pagesRemaining(afterSpread: state.spread, columnCount: pages.columns.count)
         )
-        let progress = BookPagination.bookProgress(
-            chapter: location.chapter,
-            chapters: BibleBooks.book(number: location.book)?.chapters ?? 1,
-            spread: state.spread,
-            spreadCount: pages.spreadCount
-        )
+        let progress = progress
         let top = geometry.footerBottom - BookSpreadGeometry.footerHeight
         return ZStack(alignment: .topLeading) {
-            Text(remaining.text)
+            ViewThatFits(in: .horizontal) {
+                Text(remaining.text)
+                Text(remaining.short)
+            }
+                .accessibilityElement()
                 .accessibilityLabel(remaining.spoken)
+                .padding(.horizontal, edgeInset)
                 .frame(width: geometry.leftColumn.width, height: BookSpreadGeometry.footerHeight, alignment: .leading)
                 .offset(x: geometry.leftColumn.minX, y: top)
-            // Verbatim: as a localized key the "%" would read as a format specifier.
-            Text(verbatim: "\(progress)%")
-                .accessibilityLabel("\(progress) por ciento de \(bookName)")
-                .frame(width: geometry.rightColumn.width, height: BookSpreadGeometry.footerHeight, alignment: .trailing)
-                .offset(x: geometry.rightColumn.minX, y: top)
+            HStack(spacing: 8) {
+                // The paper book shows its progress in the leaves at its sides.
+                if look == .cristal || look == .imprenta {
+                    progressTrack(Double(progress) / 100)
+                }
+                // Verbatim: as a localized key the "%" would read as a format specifier.
+                Text(verbatim: "\(progress)%")
+                    .accessibilityLabel("\(progress) por ciento de \(bookName)")
+            }
+            .padding(.horizontal, edgeInset)
+            .frame(width: geometry.rightColumn.width, height: BookSpreadGeometry.footerHeight, alignment: .trailing)
+            .offset(x: geometry.rightColumn.minX, y: top)
         }
         .font(BibleFont.body(size: 12, family: themes.readingFontFamily))
         .foregroundStyle(themes.theme.secondaryText)
         .lineLimit(1)
         .minimumScaleFactor(0.7)
         .allowsHitTesting(false)
+    }
+
+    /// Heads and feet stand at the text's own edge in the dressed looks. (In Actual, as ever,
+    /// at the column's, which leaves room for the selected verse's box.)
+    private var edgeInset: CGFloat {
+        look == .actual ? 0 : ReadingMetrics.rowInset(fontSize: themes.bodyFontSize)
+    }
+
+    /// How far into the book, as a short bar beside its percentage.
+    private func progressTrack(_ fraction: Double) -> some View {
+        let width: CGFloat = 96
+        return Capsule()
+            .fill(themes.theme.accent.opacity(0.20))
+            .frame(width: width, height: 4)
+            .overlay(alignment: .leading) {
+                Capsule().fill(themes.theme.accentFill).frame(width: max(4, width * min(1, fraction)), height: 4)
+            }
+            .accessibilityHidden(true)
     }
 
     /// The outer margins turn the page, as the sides of a Kindle page do. They stop
@@ -642,26 +762,23 @@ struct BookSpreadView: View {
 
     /// Every block at the page width, laid out but never drawn: their heights, and the
     /// room between their lines, decide the pages.
-    private func measuringColumn(width: CGFloat, key: String, rows: [Int: VerseRow]) -> some View {
+    private func measuringColumn(size: CGSize, key: String, rows: [Int: VerseRow]) -> some View {
         let location = shownLocation
+        let width = size.width
+        // What a page carrying a verse over has room for.
+        let room = size.height - VerseRowView.verticalPadding
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(blockIDs, id: \.self) { id in
-                // The opener stays whole. The verse open for study is a text per word, set
-                // in rows, so it is cut between rows: whole, a verse tapped where it ran over
-                // a page jumped from under the finger to the next page, or turned the spread
-                // (Kevin, 2026-12-05). Under a section title it stays whole: a cut between
-                // rows could leave the title alone at the foot of a page (or one after it, the
-                // next chapter's, at the top of a page of its own).
-                // As the page draws it: words in rows once the study verse's words are loaded.
-                let inRows = studyMode && id == session.verse && !session.selectedVerseTokens.verseBody.isEmpty
-                let titled = !(rows[id]?.headings.isEmpty ?? true) || !(rows[id]?.trailing.isEmpty ?? true)
-                let cuttable = id != BookPagination.openerID && !(inRows && titled)
-                block(id, rows: rows, location: location)
+                // The opener stays whole. The verse open for study is cut like any other: it is
+                // the same text, so tapping it never moves a line or a page (set word by word, it
+                // jumped from under the finger, or turned the spread; Kevin, 2026-12-05).
+                let cuttable = id != BookPagination.openerID
+                block(id, rows: rows, location: location, measuring: true)
                     .frame(width: width, alignment: .topLeading)
                     .fixedSize(horizontal: false, vertical: true)
                     .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
                         GeometryReader { measured in
-                            let breaks = cuttable ? Self.breaks(layouts, in: measured, byRow: inRows) : []
+                            let breaks = cuttable ? Self.breaks(layouts, of: rows[id], in: measured, pageHeight: room) : []
                             Color.clear.preference(
                                 key: BookBlockMeasuresKey.self,
                                 value: BookBlockMeasures(
@@ -702,9 +819,14 @@ struct BookSpreadView: View {
         )
     }
 
-    /// Where a page may end inside a block, from where each of its texts set its lines;
-    /// `byRow`: the verse open for study, a text per word (`BookPagination.rowBreaks`).
-    private static func breaks(_ layouts: Text.LayoutKey.Value, in block: GeometryProxy, byRow: Bool = false) -> [CGFloat] {
+    /// Where a page may end inside a verse's block, from where each of its texts set its lines:
+    /// the titles above it, the verse, and a title it carries for the next chapter.
+    private static func breaks(
+        _ layouts: Text.LayoutKey.Value,
+        of row: VerseRow?,
+        in block: GeometryProxy,
+        pageHeight: CGFloat
+    ) -> [CGFloat] {
         let texts = layouts.map { anchored in
             let origin = block[anchored.origin]
             return anchored.layout.map { line in
@@ -712,8 +834,9 @@ struct BookSpreadView: View {
                 return (origin.y + bounds.minY)...(origin.y + bounds.maxY)
             }
         }
-        let cuts = byRow ? BookPagination.rowBreaks(inTexts: texts) : BookPagination.breaks(inTexts: texts)
-        return cuts.map(rounded)
+        let titles = row?.headings.count ?? 0
+        let known = texts.count == titles + 1 + (row?.trailing.count ?? 0)
+        return BookPagination.breaks(inTexts: texts, verse: known ? titles : nil, pageHeight: pageHeight).map(rounded)
     }
 
     /// Measured lengths to an eighth of a point: steady from one layout pass to the next,
@@ -760,36 +883,6 @@ struct BookSpreadView: View {
         }
         parts.append("spine=\(r(geometry.spineX)) left=\(rect(geometry.leftColumn)) right=\(rect(geometry.rightColumn))")
         return parts.joined(separator: " ")
-    }
-}
-
-// MARK: - Chapter opener
-
-/// The top of a chapter's first page: the book in small capitals over a large chapter
-/// number, as a book opens a chapter.
-private struct BookChapterOpener: View {
-    @Environment(ThemeManager.self) private var themes
-
-    let bookName: String
-    let chapter: Int
-
-    var body: some View {
-        VStack(spacing: themes.bodyFontSize * 0.1) {
-            Text(bookName)
-                .font(BibleFont.semiBold(size: max(11, themes.bodyFontSize * 0.55), family: themes.readingFontFamily))
-                .textCase(.uppercase)
-                .tracking(2)
-                .foregroundStyle(themes.theme.secondaryText)
-            Text("\(chapter)")
-                .font(BibleFont.body(size: themes.bodyFontSize * 2.2, family: themes.readingFontFamily))
-                .foregroundStyle(themes.theme.primaryText)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, themes.bodyFontSize * 0.2)
-        .padding(.bottom, themes.bodyFontSize * 0.5)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(bookName), capítulo \(chapter)")
-        .accessibilityAddTraits(.isHeader)
     }
 }
 

@@ -23,7 +23,7 @@ struct EspadaApp: App {
                     .environment(themes)
                     .environment(chrome)
                     .preferredColorScheme(themes.theme.preferredColorScheme)
-                    .tint(themes.theme.accent)
+                    .tint(themes.theme.accentInk)
 
                 if showColdSplash {
                     ScrollLoadingView()

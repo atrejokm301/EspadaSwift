@@ -5,10 +5,11 @@ import SwiftUI
 /// selection box — instead of running into its text. See `BibleTitles`.
 ///
 /// A title's words stay tappable where verse words are: when its verse is the one being
-/// studied, the verse's own titles are drawn from its tokens, with the same word and Strong
-/// taps. A tap anywhere else on a heading selects the verse.
+/// studied, the taps of the verse's own titles are laid over them (`StudyWords`). A tap
+/// anywhere else on a heading selects the verse.
 struct VerseHeadingsView: View {
     @Environment(ThemeManager.self) private var themes
+    @Environment(\.bookLook) private var look
 
     let titles: [VerseTitle]
     /// The verse the headings sit above (or after, for the chapter's closing title).
@@ -33,45 +34,32 @@ struct VerseHeadingsView: View {
         .onTapGesture { onSelect() }
     }
 
-    @ViewBuilder
     private func line(_ title: VerseTitle) -> some View {
-        let style: TokenFlowView.Style = title.isMinor ? .minorTitle : .title
-        // Only the verse's own titles are in its tokens; one carried over from the verse
-        // before (`next`) is plain text.
-        if let tokens, title.verse == verse, title.kind != .next,
-           case let words = tokens.titleTokens(title.index), !words.isEmpty {
-            TokenFlowView(tokens: words, verse: verse, style: style)
-                .frame(maxWidth: .infinity)
-                .accessibilityElement(children: .contain)
-                .accessibilityAddTraits(.isHeader)
-        } else {
-            Text(title.plain)
-                .font(Self.font(style, body: themes.bodyFontSize, family: themes.readingFontFamily))
-                .foregroundStyle(style == .minorTitle ? themes.theme.secondaryText : themes.theme.primaryText)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity)
-                .accessibilityAddTraits(.isHeader)
-        }
+        // A printed page sets its titles at the margin, in colour, under a chapter set the same.
+        let printed = look == .imprenta
+        return Text(title.plain)
+            .font(font(minor: title.isMinor))
+            .foregroundStyle(title.isMinor ? themes.theme.secondaryText : (printed ? themes.theme.accentInk : themes.theme.primaryText))
+            .multilineTextAlignment(printed ? .leading : .center)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+            .studyWords(studyWords(of: title))
+            .frame(maxWidth: .infinity, alignment: printed ? .leading : .center)
     }
 
-    // MARK: - Type (shared with the tokenized form, so both look the same)
+    /// Only the verse's own titles are in its tokens; one carried over from the verse before
+    /// (`next`) is plain text.
+    private func studyWords(of title: VerseTitle) -> StudyWords? {
+        guard let tokens, title.verse == verse, title.kind != .next else { return nil }
+        let words = tokens.titleTokens(title.index)
+        return words.isEmpty ? nil : StudyWords(verse: verse, tokens: words, text: title.plain)
+    }
 
     /// Sizes follow the reading size, like the verse text.
-    static func fontSize(_ style: TokenFlowView.Style, body: Double) -> Double {
-        switch style {
-        case .verse: return body
-        case .title: return body * 0.98
-        case .minorTitle: return body * 0.92
-        }
-    }
-
-    static func font(_ style: TokenFlowView.Style, body: Double, family: ReadingFontFamily) -> Font {
-        let size = fontSize(style, body: body)
-        switch style {
-        case .verse: return BibleFont.body(size: size, family: family)
-        case .title: return BibleFont.bold(size: size, family: family)
-        case .minorTitle: return BibleFont.medium(size: size, family: family).italic()
-        }
+    private func font(minor: Bool) -> Font {
+        let body = themes.bodyFontSize
+        return minor
+            ? BibleFont.medium(size: body * 0.92, family: themes.readingFontFamily).italic()
+            : BibleFont.bold(size: body * 0.98, family: themes.readingFontFamily)
     }
 }

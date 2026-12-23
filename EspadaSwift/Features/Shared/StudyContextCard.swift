@@ -37,7 +37,7 @@ struct StudyContextCard: View {
                         .foregroundStyle(themes.theme.secondaryText)
                     Text(StrongNormalizer.normalize(s))
                         .font(themes.footnoteFont.weight(.semibold))
-                        .foregroundStyle(themes.theme.accent)
+                        .foregroundStyle(themes.theme.accentInk)
                 }
             }
 

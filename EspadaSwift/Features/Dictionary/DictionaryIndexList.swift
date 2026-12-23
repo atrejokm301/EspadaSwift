@@ -74,6 +74,7 @@ struct TopicIndexList<RowContent: View>: View, Equatable {
                                 .foregroundStyle(themes.theme.secondaryText)
                                 .textCase(nil)
                                 .accessibilityAddTraits(.isHeader)
+                                .espadaPinnedTitle(over: themes.theme.background)
                         }
                     }
                 }
@@ -107,10 +108,13 @@ struct TopicIndexList<RowContent: View>: View, Equatable {
                     } label: {
                         Text(section.title.components(separatedBy: " · ").first ?? section.title)
                             .font(.callout.weight(.semibold))
-                            .foregroundStyle(themes.theme.accent)
-                            .padding(.horizontal, 12)
+                            .foregroundStyle(themes.theme.primaryText)
+                            .padding(.horizontal, 14)
                             .frame(minHeight: 44)
-                            .background(themes.theme.accent.opacity(0.12), in: Capsule())
+                            // Places to jump to, not choices: in the accent's wash both looked
+                            // switched on, as «Versículo» and «Capítulo» are in Comentarios.
+                            .background(themes.theme.card, in: Capsule())
+                            .overlay(Capsule().strokeBorder(themes.theme.hairline, lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Ir a \(section.title)")
@@ -161,15 +165,20 @@ struct TopicIndexList<RowContent: View>: View, Equatable {
             .accessibilityHint("Abre este tema")
             .accessibilityAddTraits(highlighted ? .isSelected : [])
         }
-        .listRowBackground(highlighted ? themes.theme.accent.opacity(0.15) : Color.clear)
+        .listRowBackground(
+            Capsule(style: .continuous)
+                .fill(highlighted ? themes.theme.accent.opacity(0.15) : .clear)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+        )
         .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 12))
-        .listRowSeparatorTint(themes.theme.hairline)
+        .listRowSeparatorTint(highlighted ? .clear : themes.theme.hairline)
     }
 
     private func markerLabel(_ word: String) -> some View {
         Text("▸ \(word)")
             .font(.callout.italic())
-            .foregroundStyle(themes.theme.accent)
+            .foregroundStyle(themes.theme.accentInk)
             .lineLimit(1)
             .accessibilityLabel("Aquí iría «\(word)»")
     }
@@ -184,7 +193,7 @@ struct DictionaryIndexRow: View {
     var body: some View {
         Text(topic)
             .font(.callout.weight(highlighted ? .semibold : .regular))
-            .foregroundStyle(highlighted ? themes.theme.accent : themes.theme.primaryText)
+            .foregroundStyle(highlighted ? themes.theme.accentInk : themes.theme.primaryText)
             .lineLimit(1)
             .truncationMode(.tail)
             .accessibilityLabel(topic)

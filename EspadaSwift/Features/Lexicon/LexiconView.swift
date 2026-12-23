@@ -7,6 +7,9 @@ struct LexiconView: View {
 
     /// Full passage list lives in a sheet so the definition keeps the screen.
     @State var showConcordance = false
+    /// On the iPhone Duo's inner display the verses open under their button.
+    @State var showConcordanceBeside = false
+    @Environment(\.espadaWideWindow) var wideWindow
 
     // MARK: Topic index (Kevin 2026-11-12: «un índice para el léxico … para todos los léxicos»)
 
@@ -79,14 +82,14 @@ struct LexiconView: View {
                         // Typing brings the index up. SwiftUI also calls this setter with
                         // the bar's own text when the session writes a code into it, so only
                         // a real change counts.
-                        TextField("H3068 / G25…", text: Binding(
+                        TextField("Número Strong", text: Binding(
                             get: { session.lexiconQueryField },
                             set: { new in
                                 let typed = new != session.lexiconQueryField
                                 session.lexiconQueryField = new
                                 if typed { beginLookup() }
                             }
-                        ))
+                        ), prompt: themes.theme.prompt("H3068 / G25…"))
                             .foregroundStyle(themes.theme.primaryText)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -98,9 +101,7 @@ struct LexiconView: View {
                     Button("Buscar") {
                         submitSearch()
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
+                    .buttonStyle(.espadaSolidSmall)
                     if lookingUp {
                         LookupCancelButton {
                             leaveLookup()
@@ -221,6 +222,7 @@ struct LexiconView: View {
                 Rectangle()
                     .fill(themes.theme.hairline)
                     .frame(width: 0.5)
+                    .ignoresSafeArea(edges: .bottom)
                 articlePane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -276,6 +278,8 @@ struct LexiconView: View {
     private func submitSearch() {
         let typed = session.lexiconQueryField
         leaveLookup()
+        // Beside the index too: on the open Duo the keyboard stayed over the definition.
+        fieldFocused = false
         if let row = browser.lexiconSubmitRow(typed, path: session.activeLexiconPath) {
             browser.open(row, path: session.activeLexiconPath, store: store)
             return
@@ -330,7 +334,7 @@ struct LexiconView: View {
                     .font(ScriptText.isPrimarilyHebrewOrGreek(entry.topic)
                         ? BiblicalScriptFont.body(size: themes.bodyFontSize + 6)
                         : themes.headlineFont)
-                    .foregroundStyle(themes.theme.accent)
+                    .foregroundStyle(themes.theme.accentInk)
                     .textSelection(.enabled)
                 if !entry.originalScript.isEmpty, entry.originalScript != entry.topic {
                     Text(entry.originalScript)
@@ -362,7 +366,7 @@ struct LexiconView: View {
                         if !section.title.isEmpty {
                             Text(section.title.uppercased())
                                 .font(.caption2.weight(.bold))
-                                .foregroundStyle(themes.theme.accent)
+                                .foregroundStyle(themes.theme.accentInk)
                                 .accessibilityAddTraits(.isHeader)
                         }
                         if !section.plain.isEmpty {
@@ -429,7 +433,7 @@ struct LexiconView: View {
                                 if !section.title.isEmpty {
                                     Text(section.title.uppercased())
                                         .font(.caption2.weight(.bold))
-                                        .foregroundStyle(themes.theme.accent)
+                                        .foregroundStyle(themes.theme.accentInk)
                                         .accessibilityAddTraits(.isHeader)
                                 }
                                 if !section.plain.isEmpty {
@@ -543,8 +547,9 @@ struct LexiconView: View {
                 .font(themes.captionFont)
                 .foregroundStyle(themes.theme.secondaryText)
 
-            // Hebrew/Greek LEFT · Spanish RIGHT (fits any word length without «»)
-            HStack(alignment: .top, spacing: 12) {
+            // Hebrew/Greek LEFT · Spanish RIGHT, or one under the other where a column is too
+            // narrow for its word (the Duo held upright or closed broke «conden-ación»).
+            ColumnsOrStack(spacing: 12) {
                 // LEFT: original language + pronunciation
                 VStack(alignment: .leading, spacing: 4) {
                     Text(originalLabel)
@@ -559,8 +564,9 @@ struct LexiconView: View {
                             } label: {
                                 Text(greek)
                                     .font(BiblicalScriptFont.body(size: headlineSize))
-                                    .foregroundStyle(themes.theme.accent)
+                                    .foregroundStyle(themes.theme.accentInk)
                                     .underline(true, color: themes.theme.accent.opacity(0.4))
+                                    .wholeWord(greek)
                                     .multilineTextAlignment(.leading)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
@@ -570,6 +576,7 @@ struct LexiconView: View {
                             Text(greek)
                                 .font(BiblicalScriptFont.body(size: headlineSize))
                                 .foregroundStyle(themes.theme.primaryText)
+                                .wholeWord(greek)
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
@@ -597,7 +604,6 @@ struct LexiconView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(1)
 
                 // RIGHT: Spanish (no « » wrappers)
                 VStack(alignment: .leading, spacing: 4) {
@@ -610,6 +616,7 @@ struct LexiconView: View {
                         Text(es)
                             .font(.system(size: headlineSize, weight: .bold, design: .serif))
                             .foregroundStyle(themes.theme.primaryText)
+                            .wholeWord(es)
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
@@ -620,7 +627,6 @@ struct LexiconView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(1)
             }
 
             // Strong code, with the concordance link on the same line — it is a property
@@ -633,7 +639,7 @@ struct LexiconView: View {
                             .foregroundStyle(themes.theme.secondaryText)
                         Text(s)
                             .font(themes.titleFont.weight(.semibold))
-                            .foregroundStyle(themes.theme.accent)
+                            .foregroundStyle(themes.theme.accentInk)
                     }
                     Spacer(minLength: 4)
                     concordanceSection
@@ -713,7 +719,7 @@ extension LexiconView {
 
         case .ready where session.concordanceTotal > 0:
             Button {
-                showConcordance = true
+                if EspadaAdaptive.opensBeside(wideWindow: wideWindow) { showConcordanceBeside = true } else { showConcordance = true }
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "text.magnifyingglass")
@@ -726,11 +732,16 @@ extension LexiconView {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(themes.theme.secondaryText)
                 }
-                .foregroundStyle(themes.theme.accent)
+                .foregroundStyle(themes.theme.accentInk)
+                .comfortableTaps()
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Aparece en \(session.concordanceTotal) versículos")
             .accessibilityHint("Muestra todos los pasajes que usan este número Strong")
+            .popover(isPresented: $showConcordanceBeside, arrowEdge: .top) {
+                ConcordanceSheet(code: session.strongCode ?? "")
+                    .presentationCompactAdaptation(.sheet)
+            }
 
         default:
             EmptyView()
@@ -753,7 +764,7 @@ private struct FlowChips: View {
                     .font(themes.footnoteFont.weight(.semibold))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .foregroundStyle(accent ? themes.theme.accent : themes.theme.primaryText)
+                    .foregroundStyle(accent ? themes.theme.accentInk : themes.theme.primaryText)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(

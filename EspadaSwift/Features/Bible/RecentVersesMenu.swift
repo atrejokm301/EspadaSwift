@@ -14,6 +14,8 @@ struct RecentVersesMenu: View {
     var arrowEdge: Edge = .top
 
     @State private var showList = false
+    /// A row of the list, at the reader's text size.
+    @ScaledMetric private var rowHeight: CGFloat = 62
 
     private var useWide: Bool {
         EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass, wideWindow: wideWindow)
@@ -26,6 +28,7 @@ struct RecentVersesMenu: View {
         } label: {
             Image(systemName: "clock.arrow.circlepath")
                 .font(.body.weight(.semibold))
+                .fitsFixedCircle()
                 .foregroundStyle(themes.theme.primaryText)
                 .frame(width: 38, height: 38)
                 .contentShape(hitArea)
@@ -34,6 +37,7 @@ struct RecentVersesMenu: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Versículos recientes")
+        .accessibilityShowsLargeContentViewer { Label("Versículos recientes", systemImage: "clock.arrow.circlepath") }
         .accessibilityHint("Muestra los últimos 10 versículos visitados")
         // Popover on the Button itself (not nested under GlassEffectContainer).
         .popover(isPresented: $showList, arrowEdge: arrowEdge) {
@@ -44,7 +48,14 @@ struct RecentVersesMenu: View {
                 },
                 onDismiss: { showList = false }
             )
-            .espadaPassagePopoverFrame(wide: useWide)
+            .espadaPassagePopoverFrame(
+                wide: useWide,
+                // Only on the Duo's inner display: on iPad this can turn into a sheet, which
+                // keeps its own size, and the list would float in a band of it.
+                height: wideWindow && !EspadaAdaptive.isPadDevice
+                    ? RecentVersesListSheet.height(rows: session.recentVerses.count, rowHeight: rowHeight)
+                    : nil
+            )
             .presentationCompactAdaptation(.sheet)
         }
     }
@@ -58,6 +69,11 @@ struct RecentVersesListSheet: View {
 
     let onSelect: (RecentVerse) -> Void
     let onDismiss: () -> Void
+
+    /// As tall as its verses, so two of them do not open a panel the height of the screen.
+    static func height(rows: Int, rowHeight: CGFloat = 62) -> CGFloat {
+        rows == 0 ? 300 : EspadaAdaptive.panelBar + 24 + CGFloat(rows) * rowHeight + CGFloat(rows - 1) * 8
+    }
 
     var body: some View {
         NavigationStack {
@@ -84,11 +100,12 @@ struct RecentVersesListSheet: View {
             .background(themes.theme.background.ignoresSafeArea())
             .navigationTitle("Recientes")
             .navigationBarTitleDisplayMode(.inline)
+            .espadaPanelBarStays()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cerrar") { onDismiss() }
                         .fontWeight(.medium)
-                        .foregroundStyle(themes.theme.accent)
+                        .foregroundStyle(themes.theme.accentInk)
                 }
             }
             .espadaThemedScreen()
@@ -111,11 +128,12 @@ struct RecentVersesListSheet: View {
                 // Book chip — same visual weight as passage-picker abbr circles
                 Text(abbr)
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(isCurrent ? Color.white : themes.theme.accent)
+                    .fitsFixedCircle()
+                    .foregroundStyle(isCurrent ? themes.theme.onAccent : themes.theme.accentInk)
                     .frame(width: 40, height: 40)
                     .background(
                         Circle()
-                            .fill(isCurrent ? themes.theme.accent : themes.theme.accent.opacity(0.14))
+                            .fill(isCurrent ? themes.theme.accentFill : themes.theme.accent.opacity(0.14))
                     )
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -134,7 +152,7 @@ struct RecentVersesListSheet: View {
                 if isCurrent {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.title3)
-                        .foregroundStyle(themes.theme.accent)
+                        .foregroundStyle(themes.theme.accentInk)
                 }
             }
             .padding(.horizontal, 12)

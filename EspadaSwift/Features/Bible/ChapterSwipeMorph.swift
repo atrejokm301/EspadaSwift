@@ -200,9 +200,13 @@ extension View {
     /// Uses a soft spring dissolve — **not** UIPageView fling paging.
     /// The VoiceOver actions are named for chapters; the book spread, where a swipe turns
     /// a page, names them for pages.
+    ///
+    /// `travel`: the furthest the content slides, for text on a page that stays still: without
+    /// it the words slid off the paper and over the tab rail. nil: as far as the finger takes it.
     func espadaChapterSwipeMorph(
         controller: ChapterSwipeMorphController,
         reduceMotion: Bool,
+        travel: CGFloat? = nil,
         nextActionName: String = "Capítulo siguiente",
         previousActionName: String = "Capítulo anterior",
         onCommit: @escaping (ChapterSwipeDecision) -> Void
@@ -211,6 +215,7 @@ extension View {
             ChapterSwipeMorphModifier(
                 controller: controller,
                 reduceMotion: reduceMotion,
+                travel: travel,
                 nextActionName: nextActionName,
                 previousActionName: previousActionName,
                 onCommit: onCommit
@@ -222,6 +227,7 @@ extension View {
 private struct ChapterSwipeMorphModifier: ViewModifier {
     var controller: ChapterSwipeMorphController
     let reduceMotion: Bool
+    let travel: CGFloat?
     let nextActionName: String
     let previousActionName: String
     let onCommit: (ChapterSwipeDecision) -> Void
@@ -232,7 +238,7 @@ private struct ChapterSwipeMorphModifier: ViewModifier {
         content
             .scaleEffect(controller.scale)
             .opacity(controller.opacity)
-            .offset(x: controller.offset)
+            .offset(x: travel.map { ChapterSwipeDecision.resistedOffset(controller.offset, limit: $0) } ?? controller.offset)
             // Soft depth while morphing (trendy, not a hard slide).
             .blur(radius: reduceMotion ? 0 : Double(controller.progress) * 1.2)
             .overlay(alignment: peekAlignment) {

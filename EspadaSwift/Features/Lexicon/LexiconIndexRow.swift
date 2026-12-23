@@ -17,7 +17,7 @@ struct LexiconIndexRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(row.topic)
                     .font(topicIsScript ? BiblicalScriptFont.body(size: 17) : .callout.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(highlighted ? themes.theme.accent : themes.theme.primaryText)
+                    .foregroundStyle(highlighted ? themes.theme.accentInk : themes.theme.primaryText)
                     .lineLimit(1)
                     .layoutPriority(1)
                 if let p, !p.original.isEmpty, p.original != row.topic {
@@ -38,6 +38,7 @@ struct LexiconIndexRow: View {
                 .foregroundStyle(themes.theme.secondaryText)
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .readingDirection(of: [summary(p)])
         }
         .padding(.vertical, 4)
         .onAppear { previews.request(row.rowid) }

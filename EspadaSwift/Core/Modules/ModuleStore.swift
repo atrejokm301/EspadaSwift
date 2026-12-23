@@ -579,9 +579,7 @@ final class ModuleStore {
                 let raw = row.scripture
                 if raw.count > 12_000 {
                     // Keep raw for study mode / red-letter; show a truncated plain body.
-                    let plain = ESwordText.toPlain(
-                        ESwordText.cleanToMarkers(String(raw.prefix(12_000)))
-                    ) + "…"
+                    let plain = ESwordText.versePlain(String(raw.prefix(12_000))) + "…"
                     return VerseRow(verse: row.verse, raw: raw, tokens: [], plain: plain)
                 }
                 let spans: [BibleTitles.Span]
@@ -596,7 +594,7 @@ final class ModuleStore {
                 guard !spans.isEmpty else {
                     return VerseRow(
                         verse: row.verse, raw: raw, tokens: [],
-                        plain: ESwordText.toPlain(ESwordText.cleanToMarkers(raw))
+                        plain: ESwordText.versePlain(raw)
                     )
                 }
                 let cut = BibleTitles.split(raw, spans: spans)
@@ -616,7 +614,7 @@ final class ModuleStore {
                     verse: row.verse,
                     raw: raw,
                     tokens: [],
-                    plain: ESwordText.toPlain(ESwordText.cleanToMarkers(cut.body, rtfCell: rtf)),
+                    plain: ESwordText.versePlain(cut.body, rtfCell: rtf),
                     body: cut.body,
                     bodyIsRTF: rtf,
                     markedRaw: BibleTitles.marked(raw, spans: spans),

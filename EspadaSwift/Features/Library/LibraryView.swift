@@ -143,7 +143,7 @@ struct LibraryView: View {
             } label: {
                 Label("Importar archivos o carpetas…", systemImage: "square.and.arrow.down.on.square")
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .foregroundStyle(themes.theme.accent)
+                    .foregroundStyle(themes.theme.accentInk)
             }
             .disabled(isBusy)
 
@@ -255,14 +255,19 @@ struct LibraryView: View {
                     Text(mod.displayName)
                         .font(.headline)
                         .foregroundStyle(themes.theme.primaryText)
-                    if mod.encrypted { Text("🔒") }
+                    if mod.encrypted {
+                        Image(systemName: "lock.fill")
+                            .font(.caption)
+                            .foregroundStyle(themes.theme.secondaryText)
+                            .accessibilityLabel("Cifrado: no se puede leer")
+                    }
                     if mod.hasStrongs {
                         Text("Strong")
                             .font(.caption2.weight(.bold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(themes.theme.accent.opacity(0.15), in: Capsule())
-                            .foregroundStyle(themes.theme.accent)
+                            .foregroundStyle(themes.theme.accentInk)
                     }
                     Spacer()
                     if isActive(mod) {

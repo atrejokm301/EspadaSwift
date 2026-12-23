@@ -200,40 +200,37 @@ struct BookPagination: Equatable {
         return BookPagination(columns: columns)
     }
 
-    /// Where a page may end inside the verse open for study, whose every word is a text of
-    /// its own on one line: its words gather into rows by where their lines fall, and a page
-    /// may end midway between two rows, with two rows above and one below (as `breaks`).
-    static func rowBreaks(inTexts texts: [[ClosedRange<CGFloat>]]) -> [CGFloat] {
-        var rows: [ClosedRange<CGFloat>] = []
-        for line in texts.flatMap({ $0 }).sorted(by: { $0.lowerBound < $1.lowerBound }) {
-            if let last = rows.last, line.lowerBound < last.upperBound + 0.25 {
-                rows[rows.count - 1] = last.lowerBound...max(last.upperBound, line.upperBound)
-            } else {
-                rows.append(line)
-            }
-        }
-        guard rows.count >= 3 else { return [] }
-        return (1..<(rows.count - 1)).map { k in (rows[k].upperBound + rows[k + 1].lowerBound) / 2 }
-    }
-
     /// Where a page may end inside a block, from the lines of its texts (each text's lines
     /// as vertical extents in the block's space): midway between two lines of one text,
     /// with two of its lines above and one below — so a page never ends on a section title
     /// or on a verse's first line alone — and never through a line of another text.
-    static func breaks(inTexts texts: [[ClosedRange<CGFloat>]]) -> [CGFloat] {
+    ///
+    /// `verse`: which of the texts is the verse. The others are section titles, and a title stays
+    /// whole beside its verse's lines: a long one was torn across the spine («Viviendo en el»,
+    /// «Espíritu»). Only where that would not fit on a page (`pageHeight`) may it be cut too.
+    static func breaks(
+        inTexts texts: [[ClosedRange<CGFloat>]],
+        verse: Int? = nil,
+        pageHeight: CGFloat = .infinity
+    ) -> [CGFloat] {
         let all = texts.flatMap { $0 }
-        var cuts: [CGFloat] = []
-        for text in texts where text.count >= 3 {
+        func cuts(in text: [ClosedRange<CGFloat>]) -> [CGFloat] {
+            guard text.count >= 3 else { return [] }
             let lines = text.sorted { $0.lowerBound < $1.lowerBound }
-            for k in 1..<(lines.count - 1) {
+            return (1..<(lines.count - 1)).compactMap { k in
                 let above = lines[k].upperBound
                 let below = max(above, lines[k + 1].lowerBound)
                 let cut = (above + below) / 2
                 let throughALine = all.contains { $0.lowerBound < cut - 0.25 && $0.upperBound > cut + 0.25 }
-                if !throughALine { cuts.append(cut) }
+                return throughALine ? nil : cut
             }
         }
-        return cuts.sorted()
+        if let verse, texts.indices.contains(verse) {
+            let own = cuts(in: texts[verse])
+            let end = all.map(\.upperBound).max() ?? 0
+            if zip([0] + own, own + [end]).allSatisfy({ $1 - $0 <= pageHeight }) { return own }
+        }
+        return texts.flatMap(cuts).sorted()
     }
 
     // MARK: Which spread to show
@@ -300,11 +297,12 @@ struct BookPagination: Equatable {
     }
 
     /// Kindle's «minutes left in chapter», in pages (exact; Espada does not time its reader).
-    static func remainingLabel(pages: Int) -> (text: String, spoken: String) {
+    /// `short`: for a column too narrow for all of it (the largest text sizes).
+    static func remainingLabel(pages: Int) -> (text: String, short: String, spoken: String) {
         switch pages {
-        case ..<1: return ("Fin del capítulo", "Fin del capítulo")
-        case 1: return ("Queda 1 pág. en el capítulo", "Queda una página en el capítulo")
-        default: return ("Quedan \(pages) págs. en el capítulo", "Quedan \(pages) páginas en el capítulo")
+        case ..<1: return ("Fin del capítulo", "Fin", "Fin del capítulo")
+        case 1: return ("Queda 1 pág. en el capítulo", "Queda 1 pág.", "Queda una página en el capítulo")
+        default: return ("Quedan \(pages) págs. en el capítulo", "Quedan \(pages) págs.", "Quedan \(pages) páginas en el capítulo")
         }
     }
 
@@ -335,6 +333,10 @@ struct BookSpreadGeometry: Equatable {
     var footerBottom: CGFloat
     var spineX: CGFloat
     var outerMargin: CGFloat
+    /// What was left between the text and a page's outer edge (`BookLook.outerClearance`).
+    var outerClearance: CGFloat = insetClearance
+    /// How close a drawn page comes to the window's top and bottom.
+    var pageMargin: CGFloat = 12
 
     var columnSize: CGSize { leftColumn.size }
 
@@ -359,7 +361,8 @@ struct BookSpreadGeometry: Equatable {
         topInset: CGFloat,
         bottomInset: CGFloat,
         fold: CGRect?,
-        fontSize: CGFloat
+        fontSize: CGFloat,
+        outerClearance: CGFloat = insetClearance
     ) -> BookSpreadGeometry {
         let width = max(size.width, 1)
         let height = max(size.height, 1)
@@ -370,7 +373,7 @@ struct BookSpreadGeometry: Equatable {
         let innerLeft = min(spineX - centreGutter, (fold?.minX ?? spineX) - foldClearance)
         let innerRight = max(spineX + centreGutter, (fold?.maxX ?? spineX) + foldClearance)
 
-        let outer = max(minOuterMargin, leadingInset + insetClearance, trailingInset + insetClearance)
+        let outer = max(minOuterMargin, leadingInset + outerClearance, trailingInset + outerClearance)
         let leftRoom = innerLeft - outer
         let rightRoom = (width - outer) - innerRight
         let columnWidth = max(minColumnWidth, floor(min(leftRoom, rightRoom)))
@@ -388,8 +391,25 @@ struct BookSpreadGeometry: Equatable {
             headTop: headTop,
             footerBottom: footerBottom,
             spineX: spineX,
-            outerMargin: outer
+            outerMargin: outer,
+            outerClearance: outerClearance
         )
+    }
+
+    /// Half of the room between two panes of glass.
+    static let paneGap: CGFloat = 5
+
+    /// The page's surface round its text, for the looks that draw one.
+    func leftPage(for look: BookLook) -> CGRect {
+        let outer = leftColumn.minX - outerClearance
+        let inner = spineX - (look == .cristal ? Self.paneGap : 0)
+        return CGRect(x: outer, y: pageMargin, width: max(0, inner - outer), height: max(0, size.height - 2 * pageMargin))
+    }
+
+    func rightPage(for look: BookLook) -> CGRect {
+        let inner = spineX + (look == .cristal ? Self.paneGap : 0)
+        let outer = rightColumn.maxX + outerClearance
+        return CGRect(x: inner, y: pageMargin, width: max(0, outer - inner), height: max(0, size.height - 2 * pageMargin))
     }
 
     /// The fold among a display's division regions: a tall, narrow band near the middle.

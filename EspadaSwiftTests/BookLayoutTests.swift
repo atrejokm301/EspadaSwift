@@ -158,6 +158,32 @@ final class BookLayoutTests: XCTestCase {
         XCTAssertEqual(BookPagination.breaks(inTexts: [title, verse]), [86])
     }
 
+    func test_breaks_longTitle_staysWholeBesideItsVerse() {
+        // «Viviendo en el» closed the left page and «Espíritu» opened the right one.
+        let title: [ClosedRange<CGFloat>] = [0...30, 34...64, 68...98]
+        let verse: [ClosedRange<CGFloat>] = [110...130, 134...154, 158...178, 182...202]
+        XCTAssertEqual(BookPagination.breaks(inTexts: [title, verse], verse: 1, pageHeight: 400), [156, 180])
+        // One the verse carries for the next chapter, too.
+        let next: [ClosedRange<CGFloat>] = [220...250, 254...284, 288...318]
+        XCTAssertEqual(BookPagination.breaks(inTexts: [title, verse, next], verse: 1, pageHeight: 400), [156, 180])
+    }
+
+    func test_breaks_titleTallerThanAPage_isCutRatherThanThroughALine() {
+        let title: [ClosedRange<CGFloat>] = [0...30, 34...64, 68...98]
+        let verse: [ClosedRange<CGFloat>] = [110...130, 134...154, 158...178, 182...202]
+        // Down to the verse's second line it takes 156 pt.
+        XCTAssertEqual(BookPagination.breaks(inTexts: [title, verse], verse: 1, pageHeight: 150), [66, 156, 180])
+        // The same at the foot: the last cut leaves the verse's end and the next chapter's title.
+        let next: [ClosedRange<CGFloat>] = [220...250, 254...284, 288...318]
+        XCTAssertTrue(BookPagination.breaks(inTexts: [title, verse, next], verse: 1, pageHeight: 130).contains(286))
+        // Every piece the pages are made of then fits one.
+        let blocks = [BookPagination.Block(id: 1, height: 202, breaks: BookPagination.breaks(inTexts: [title, verse], verse: 1, pageHeight: 150))]
+        for column in BookPagination.pack(blocks, columnHeight: 150, spacing: 0).columns {
+            XCTAssertLessThanOrEqual(column.used, 150.5)
+            XCTAssertFalse(column.overflows)
+        }
+    }
+
     func test_breaks_twoLineVerse_staysWhole() {
         XCTAssertEqual(BookPagination.breaks(inTexts: [[0...20, 24...44]]), [])
         XCTAssertEqual(BookPagination.breaks(inTexts: []), [])
@@ -172,27 +198,6 @@ final class BookLayoutTests: XCTestCase {
     func test_breaks_linesSetTighterThanTheirGlyphs_areNeverCut() {
         let verse: [ClosedRange<CGFloat>] = [0...22, 20...42, 40...62]
         XCTAssertEqual(BookPagination.breaks(inTexts: [verse]), [])
-    }
-
-    func test_rowBreaks_wordsGatherIntoRows_cutBetweenRows() {
-        // The verse open for study: a text per word, three words a row, four rows 20 pt tall
-        // and 4 pt apart (one word set a point lower, as a Strong chip may be).
-        var words: [[ClosedRange<CGFloat>]] = []
-        for row in 0..<4 {
-            let top = CGFloat(row) * 24
-            words += [[top...top + 20], [top + 1...top + 20], [top...top + 19]]
-        }
-        XCTAssertEqual(BookPagination.rowBreaks(inTexts: words), [46, 70], "two rows above, one below")
-    }
-
-    func test_rowBreaks_twoRows_staysWhole() {
-        XCTAssertEqual(BookPagination.rowBreaks(inTexts: [[0...20], [2...18], [24...44]]), [])
-        XCTAssertEqual(BookPagination.rowBreaks(inTexts: []), [])
-    }
-
-    func test_rowBreaks_rowsSetTighterThanTheirGlyphs_areNeverCut() {
-        // Overlapping rows are one: no cut can pass between them.
-        XCTAssertEqual(BookPagination.rowBreaks(inTexts: [[0...22], [20...42], [40...62]]), [])
     }
 
     func test_breaks_linesInAnyOrder() {
@@ -335,6 +340,9 @@ final class BookLayoutTests: XCTestCase {
         XCTAssertEqual(BookPagination.remainingLabel(pages: 1).text, "Queda 1 pág. en el capítulo")
         XCTAssertEqual(BookPagination.remainingLabel(pages: 3).text, "Quedan 3 págs. en el capítulo")
         XCTAssertEqual(BookPagination.remainingLabel(pages: 3).spoken, "Quedan 3 páginas en el capítulo")
+        // For a narrow column: it was cut, «Quedan 106 págs. en el capít…».
+        XCTAssertEqual(BookPagination.remainingLabel(pages: 106).short, "Quedan 106 págs.")
+        XCTAssertEqual(BookPagination.remainingLabel(pages: 1).short, "Queda 1 pág.")
     }
 
     func test_bookProgress_likeKindlePercent() {
@@ -670,6 +678,57 @@ final class BookReaderStateTests: XCTestCase {
         state.handOffToList()
         XCTAssertEqual(state.takeListHandoff(chapter: romans13), 8)
         XCTAssertNil(state.takeListHandoff(chapter: romans13))
+    }
+
+    // MARK: The list's place through a change of its window
+
+    func test_listPlace_isTheReaders_notWhatTheListShowsWhileThePhoneTurns() {
+        // The list tells its new layout before or after the window tells its size: both must do.
+        for noticeFirst in [true, false] {
+            let state = BookReaderState()
+            state.listShows([1, 2, 3], at: 10)
+            state.listShows([143, 144, 145], at: 20)
+            if noticeFirst { state.listShows([172, 173], at: 29.9) }
+            state.windowResizes(at: 30)
+            state.windowResizes(at: 30.01)
+            state.listShows([165, 166], at: 30.02)
+            state.listShows([], at: 30.03)
+            XCTAssertEqual(state.listTopVerse, 143, "the list told first: \(noticeFirst)")
+            XCTAssertEqual(state.placeAfterResize(), 143)
+            XCTAssertNil(state.placeAfterResize(), "put back once")
+            state.listShows([150, 151], at: 31)
+            XCTAssertEqual(state.listTopVerse, 150, "read on from there")
+        }
+    }
+
+    func test_listPlace_whileScrolling_isAMomentOld_notWhereTheScrollBegan() {
+        let state = BookReaderState()
+        state.listShows([1], at: 1)
+        for step in 1...40 { state.listShows([step * 2, step * 2 + 1], at: 5 + Double(step) * 0.05) }
+        state.windowResizes(at: 7.01)
+        let place = state.listTopVerse ?? 0
+        XCTAssertGreaterThan(place, 66)
+        XCTAssertLessThanOrEqual(place, 80)
+    }
+
+    func test_listPlace_putAtAVerse_holdsWhicheverComesFirst() {
+        // The book closes: the list is put at the book's verse just before or just after the
+        // window changes size, and what it showed before that was the top of the chapter.
+        for windowFirst in [true, false] {
+            let state = BookReaderState()
+            state.listShows([1, 2], at: 40)
+            if windowFirst { state.windowResizes(at: 40.05) }
+            state.placeList(at: 150, at: 40.06)
+            if !windowFirst { state.windowResizes(at: 40.1) }
+            XCTAssertEqual(state.listTopVerse, 150)
+            XCTAssertEqual(state.placeAfterResize(), windowFirst ? nil : 150)
+        }
+        let state = BookReaderState()
+        state.listShows([90], at: 1)
+        state.placeList(at: nil)
+        XCTAssertNil(state.listTopVerse, "another chapter: no place in it yet")
+        state.windowResizes(at: 3)
+        XCTAssertNil(state.placeAfterResize())
     }
 
     func test_handOff_endsATurnInFlight() {

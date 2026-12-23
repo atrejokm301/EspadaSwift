@@ -58,6 +58,38 @@ final class ContentWordPreferenceTests: XCTestCase {
     }
 }
 
+/// A number tapped in a verse that has it more than once: which of its places was meant.
+@MainActor
+final class PlacesOfANumberTests: XCTestCase {
+    private func places(_ glosses: String...) -> [StrongHit] {
+        glosses.enumerated().map { StrongHit(strong: "G25", spanish: $1, greek: "g\($0)", translit: "", sourceModule: "") }
+    }
+
+    private func chosen(_ word: String, of glosses: [StrongHit]) -> [String] {
+        StudySession.hits(glosses, standingFor: word).map { "\($0.greek) \($0.spanish)" }
+    }
+
+    func test_theOneWithItsWord_alsoInsideALongerGloss() {
+        XCTAssertEqual(chosen("puente", of: places("casa", "puente")), ["g1 puente"])
+        XCTAssertEqual(chosen("puente", of: places("la casa", "el puente viejo")), ["g1 el puente viejo"])
+        XCTAssertEqual(chosen("mar", of: places("la sal", "el mar")), ["g1 el mar"], "a short word, whole")
+        XCTAssertEqual(chosen("caminaba", of: places("la casa", "él caminaría")), ["g1 él caminaría"], "another form of it")
+    }
+
+    func test_anArticleIsNotTheBeginningOfTheWord() {
+        XCTAssertEqual(chosen("lago", of: places("la casa", "el lago")), ["g1 el lago"])
+        XCTAssertEqual(chosen("elefante", of: places("el puente", "un elefante")), ["g1 un elefante"])
+    }
+
+    func test_withoutAWord_theOnesWithoutAny() {
+        XCTAssertEqual(chosen("", of: places("casa", "", "•")), ["g1 ", "g2 •"])
+    }
+
+    func test_wordedAnotherWay_allOfThem_unnamed() {
+        XCTAssertEqual(chosen("puente", of: places("la casa", "el lago")), ["g0 ", "g1 "])
+    }
+}
+
 /// Frequency ranking itself, exercised directly against a built index — this is the part
 /// that decides which code a grouped phrase resolves to.
 final class ContentWordRankingTests: XCTestCase {
