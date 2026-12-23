@@ -23,6 +23,9 @@ VISUALS_UDIDS="${VISUALS_UDIDS:?set VISUALS_UDIDS to the device UDID(s) this bui
 OUT="$ROOT/build-visuals"
 LOG="$ROOT/build-visuals.log"
 
+# The voice's engine is too big for git: built once from two fixed commits.
+"$ROOT/EspadaVoz/fetch-runtime.sh"
+
 echo "==> Regenerating project (xcodegen)"
 xcodegen generate > /dev/null
 
