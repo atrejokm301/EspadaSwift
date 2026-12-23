@@ -17,6 +17,9 @@ IPAD_CORE="${IPAD_CORE:-91C290C1-3077-5D31-97FB-A3B6B84D3F05}"
 DERIVED="${ROOT}/build-release"
 LOG="${ROOT}/build-release.log"
 
+# The voice's engine is too big for git: built once from two fixed commits.
+"$ROOT/EspadaVoz/fetch-runtime.sh"
+
 echo "==> Regenerating project (xcodegen)"
 xcodegen generate
 

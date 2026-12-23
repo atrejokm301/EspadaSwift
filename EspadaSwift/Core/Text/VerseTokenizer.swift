@@ -138,6 +138,7 @@ enum VerseTokenizer {
                 kind: t.kind,
                 text: t.text,
                 strongCodes: t.linkedStrongs,
+                numberIsGuessed: t.numberIsGuessed,
                 gloss: t.gloss,
                 isWordsOfChrist: t.woc,
                 isInterlinearSpanish: t.blu,
@@ -156,6 +157,7 @@ enum VerseTokenizer {
         var blu: Bool
         var title: Int?
         var linkedStrongs: [String] = []
+        var numberIsGuessed = false
         var gloss: String?
     }
 
@@ -312,6 +314,7 @@ enum VerseTokenizer {
                     if draft[b].kind == .whitespace || draft[b].kind == .other { b -= 1; continue }
                     if draft[b].kind == .strong {
                         codes.append(draft[b].text)
+                        draft[i].numberIsGuessed = true
                         break
                     }
                     if draft[b].kind == .word { break }

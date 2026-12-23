@@ -11,6 +11,9 @@ final class StudyWordBoxTests: XCTestCase {
         var lines: [CGRect] = []
         var numberEnd: CGFloat = 0
         var boxes: [StudyWordBox] = []
+        var pills: [WordPill] = []
+        /// The words of the verse as they are counted to mark them.
+        var words: [StudyWordBox] = []
         var size: CGSize = .zero
         /// Where the text stands in the window, and the window's picture.
         var origin: CGPoint = .zero
@@ -59,7 +62,10 @@ final class StudyWordBoxTests: XCTestCase {
     private static let tagged = "Palabra <num>G3568</num>, pues <num>G686</num> ¿quién <num>G5101</num> dio<sup>a</sup> <num>G1325</num> la luz <num>G5457</num> del camino <num>G3598</num>? Nadie, amigos; nadie."
 
     /// Draws a verse as `VerseRowView` does, and reads its lines and its words' places.
-    private func draw(_ raw: String, number: Int = 7, size: Double = 24, width: CGFloat = 320, codes: Bool = true, open: Bool, onFill: Bool = false) throws -> Drawn {
+    private func draw(
+        _ raw: String, number: Int = 7, size: Double = 24, width: CGFloat = 320, codes: Bool = true, open: Bool, onFill: Bool = false,
+        marks: [WordHighlights.Wording] = [], theme: AppTheme? = nil, look: ((UIImage) -> Void)? = nil
+    ) throws -> Drawn {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             throw XCTSkip("no window scene in the test host")
         }
@@ -71,7 +77,11 @@ final class StudyWordBoxTests: XCTestCase {
         )
         let drawn = Drawn()
         let themes = ThemeManager()
-        let root = RedLetterText(raw: raw, fontSize: size, allowsSelection: false, verseNumber: number, showsCodes: codes, studyTokens: open ? tokens : nil, onFill: onFill)
+        let was = themes.theme
+        defer { if theme != nil { themes.theme = was } }
+        if let theme { themes.theme = theme }
+        let runs = RedLetterText.runs(raw: raw, plainFallback: "", rtfCell: false, codes: codes)
+        let root = RedLetterText(raw: raw, fontSize: size, allowsSelection: false, verseNumber: number, showsCodes: codes, studyTokens: open ? tokens : nil, marks: marks, onFill: onFill)
             .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
                 GeometryReader { proxy in
                     Color.clear.onAppear {
@@ -81,6 +91,9 @@ final class StudyWordBoxTests: XCTestCase {
                         drawn.lines = layout.map(\.typographicBounds.rect)
                         drawn.numberEnd = layout.first?.first?.last?.typographicBounds.rect.maxX ?? 0
                         drawn.boxes = StudyWordBox.boxes(of: words, in: layouts, proxy: proxy)
+                        let reading = ESwordText.readingRuns(from: raw)
+                        drawn.pills = MarkedWords(marks, in: runs, reading: reading, lead: words.lead)?.pills(in: layouts, proxy: proxy) ?? []
+                        drawn.words = VerseWords(runs, reading: reading).boxes(in: layouts, proxy: proxy, lead: words.lead)
                     }
                 }
             }
@@ -101,7 +114,93 @@ final class StudyWordBoxTests: XCTestCase {
         while Date() < end, drawn.lines.isEmpty { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
         XCTAssertFalse(drawn.lines.isEmpty, "the text was laid out")
         drawn.ink = Ink(window, theme: themes.theme)
+        look?(UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) })
         return drawn
+    }
+
+    // MARK: Marked words
+
+    /// The words of `raw` in these colours, by their count.
+    private func marks(_ raw: String, _ colors: [Int: HighlightColor]) -> [WordHighlights.Wording] {
+        let page = VerseWords(ESwordText.readingRuns(from: raw)).list
+        return colors.reduce(into: []) { $0 = WordHighlights.marking([$1.key], $1.value, on: page, in: $0) }
+    }
+
+    func test_marks_moveNoLine_andLieUnderTheirOwnWords() throws {
+        // Palabra, pues ¿quién dio(a) la luz del camino? Nadie, amigos; nadie.
+        let colors: [Int: HighlightColor] = [1: .yellow, 4: .green, 5: .green, 6: .green, 7: .green, 9: .pink, 10: .blue]
+        let marked = marks(Self.tagged, colors)
+        for (codes, open) in [(false, false), (true, false), (true, true)] {
+            let what = "numbers \(codes), open \(open)"
+            let plain = try draw(Self.tagged, codes: codes, open: open)
+            let drawn = try draw(Self.tagged, codes: codes, open: open, marks: marked)
+            XCTAssertEqual(drawn.lines, plain.lines, what)
+            XCTAssertEqual(drawn.size, plain.size, what)
+            XCTAssertEqual(Set(drawn.pills.compactMap(\.color)), [.yellow, .green, .pink, .blue], what)
+            let words = drawn.boxes.filter { $0.token.kind == .word }
+            for box in words {
+                let middle = CGPoint(x: box.rect.midX, y: box.rect.midY)
+                let over = drawn.pills.filter { $0.rect.contains(middle) }.compactMap(\.color)
+                let index = try XCTUnwrap(words.map(\.id).firstIndex(of: box.id))
+                XCTAssertEqual(over, colors[index].map { [$0] } ?? [], "\(what): «\(box.token.text)»")
+                for pill in drawn.pills where !pill.rect.contains(middle) {
+                    XCTAssertFalse(pill.rect.insetBy(dx: 1, dy: 2).intersects(box.rect.insetBy(dx: 1, dy: 6)), "\(what): the letters of «\(box.token.text)» are clear of it")
+                }
+            }
+            // Words of one colour are one stroke, their spaces and stops in it, on every line they take.
+            let green = drawn.pills.filter { $0.color == .green }
+            XCTAssertEqual(green.count, Set(green.map(\.line)).count, "\(what): one to a line")
+            for (a, b) in zip(drawn.pills, drawn.pills.dropFirst()) where a.line == b.line {
+                XCTAssertLessThan(a.rect.maxX, b.rect.minX, "\(what): two colours do not lie over one another")
+            }
+        }
+    }
+
+    func test_aMarkedWordThatANumberCutsInTwo_isWholeUnderItsColour() throws {
+        let raw = "Llegó a Monte <num>H1008</num>-claro, la luz."
+        for (codes, open) in [(false, false), (true, false), (true, true)] {
+            let what = "numbers \(codes), open \(open)"
+            let drawn = try draw(raw, codes: codes, open: open, marks: marks(raw, [2: .yellow]))
+            XCTAssertEqual(drawn.words.filter { $0.place.token == 2 }.count, codes ? 2 : 1, what)
+            for box in drawn.words {
+                let middle = CGPoint(x: box.rect.midX, y: box.rect.midY)
+                XCTAssertEqual(drawn.pills.contains { $0.rect.contains(middle) }, box.place.token == 2, "\(what): \(box.token.text)")
+            }
+        }
+    }
+
+    /// (How they show on a verse with a colour of its own: `AppThemeTests`.)
+    func test_marks_showInEveryTheme() throws {
+        let raw = "Palabra <num>G3056</num> clara junto al monte."
+        for theme in AppTheme.allCases {
+            for color in HighlightColor.allCases {
+                // The verse as it is read, and in one colour as it is studied too.
+                for open in color == .yellow ? [false, true] : [false] {
+                    var picture: UIImage?
+                    let drawn = try draw(raw, size: 24, width: 420, codes: open, open: open, marks: marks(raw, [1: color]), theme: theme) { picture = $0 }
+                    let pill = try XCTUnwrap(drawn.pills.first).rect.offsetBy(dx: drawn.origin.x, dy: drawn.origin.y)
+                    let image = try XCTUnwrap(picture)
+                    let paper = try pixel(image, CGPoint(x: 4, y: 4)), edge = try pixel(image, CGPoint(x: pill.midX, y: pill.minY + 0.5))
+                    let inside = try pixel(image, CGPoint(x: pill.minX + 3, y: pill.midY))
+                    func apart(_ a: [Int], _ b: [Int]) -> Int { zip(a, b).map { abs($0 - $1) }.reduce(0, +) }
+                    let what = "\(theme.label), \(color.label), \(open ? "studied" : "read")"
+                    XCTAssertGreaterThan(apart(edge, paper), 60, "\(what): its edge shows on the page")
+                    XCTAssertGreaterThan(apart(inside, edge), 24, "\(what): and round its own colour")
+                    XCTAssertGreaterThan(apart(inside, paper), 24, "\(what): which is not the page's")
+                }
+            }
+        }
+    }
+
+    private func pixel(_ image: UIImage, _ point: CGPoint) throws -> [Int] {
+        let picture = try XCTUnwrap(image.cgImage)
+        var rgba = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(
+            data: &rgba, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let x = (point.x * image.scale).rounded(.down), y = (point.y * image.scale).rounded(.down)
+        context.draw(picture, in: CGRect(x: -x, y: y - CGFloat(picture.height) + 1, width: CGFloat(picture.width), height: CGFloat(picture.height)))
+        return rgba.prefix(3).map(Int.init)
     }
 
     // MARK: Reading direction

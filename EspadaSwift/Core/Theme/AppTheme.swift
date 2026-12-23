@@ -159,6 +159,10 @@ enum AppTheme: String, CaseIterable, Identifiable, Codable, Sendable {
         self == .trueDark ? Color(red: 0.84, green: 0.90, blue: 1.0) : accentInk
     }
 
+    /// `secondaryText` on a panel of glass, where a marked verse's colour comes through from the
+    /// page: the grey was faint over it.
+    var inkOnGlass: Color { primaryText.opacity(0.78) }
+
     /// A solid accent button or chosen pill, and the ink on it. White on the plain accent is
     /// 2.3:1 in True Dark and 3.7:1 in Pastel Yellow.
     var accentFill: Color {
@@ -597,8 +601,38 @@ enum HighlightColor: String, CaseIterable, Identifiable, Codable, Sendable {
         theme.usesDarkChrome ? night : pastel.opacity(0.55)
     }
 
+    /// The same behind some words alone: so small a patch needs more colour than a whole verse, and
+    /// has to be told from it when the verse is coloured too. (A touch of white in it, for red
+    /// letters on Warm Paper.) At night the verse open for study is itself a dark blue: a blue word
+    /// on it is a stronger one.
+    func wordWash(on theme: AppTheme) -> Color {
+        guard theme.usesDarkChrome else { return pastel.mix(with: .white, by: 0.12, in: .device).opacity(0.9) }
+        return self == .blue ? Color(red: 0, green: 0.11, blue: 0.52) : night
+    }
+
+    /// The line round marked words. It is what shows them at night, where their colour can be no
+    /// paler under red letters, and by day a mark in the theme's own hue on the open verse.
+    func wordEdge(on theme: AppTheme) -> Color {
+        theme.usesDarkChrome ? pastel.opacity(0.6) : deep
+    }
+
+    /// What VoiceOver says of a word in this colour, after the word.
+    var spokenMark: String { "Resaltada en \(label.lowercased())" }
+
     /// Picker swatch — full pastel, no extra opacity.
     var swatch: Color { pastel }
+
+    /// Each hue as a line on a light page needs it.
+    private var deep: Color {
+        switch self {
+        case .yellow: return Color(red: 0.76, green: 0.58, blue: 0.08)
+        case .green: return Color(red: 0.30, green: 0.62, blue: 0.42)
+        case .blue: return Color(red: 0.28, green: 0.55, blue: 0.80)
+        case .pink: return Color(red: 0.82, green: 0.42, blue: 0.60)
+        case .orange: return Color(red: 0.88, green: 0.52, blue: 0.28)
+        case .purple: return Color(red: 0.56, green: 0.44, blue: 0.78)
+        }
+    }
 
     /// Each hue as dark as red letters on it need (AA, 4.5:1).
     private var night: Color {

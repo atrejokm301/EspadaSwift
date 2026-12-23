@@ -14,6 +14,7 @@ Alternativa nativa y más simple a e-Sword: **un módulo activo por tipo**, toqu
 
 - SwiftUI · iOS / iPadOS 27+
 - [GRDB](https://github.com/groue/GRDB.swift) (SQLite solo lectura)
+- [ZONOS3-Mini](https://github.com/Zyphra/ZONOS3-Mini) y [ggml](https://github.com/ggml-org/ggml) para leer en voz alta sin conexión
 - Módulos e-Sword: `.bbli` `.cmti` `.dcti` `.lexi`
 
 ## Abrir en Xcode
@@ -21,6 +22,7 @@ Alternativa nativa y más simple a e-Sword: **un módulo activo por tipo**, toqu
 ```bash
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 cd ~/EspadaSwift
+./EspadaVoz/fetch-runtime.sh   # una vez: prepara el motor de la voz, demasiado grande para git
 xcodegen generate
 open EspadaSwift.xcodeproj
 ```
@@ -35,6 +37,16 @@ Firma con su Team (por defecto `RV23UF9649` en `project.yml`).
 
 En el **simulador** hay un botón opcional para sembrar módulos de prueba desde  
 `~/Downloads/for mac espada`.
+
+## Escuchar
+
+El botón del altavoz lee el capítulo en voz alta desde el versículo elegido, también con el teléfono bloqueado.
+**Rodrigo** (ZONOS3-Mini) lee español y griego sin conexión (se descarga una vez, 1,1 GB). **ElevenLabs** y **Gemini** leen además
+hebreo, con la clave de cada uno: envían a ese servicio el texto que se escucha y gastan el saldo de su cuenta.
+
+## Resaltar
+
+Mantenga pulsado un versículo para darle un color: al versículo entero o solo a las palabras que elija.
 
 ## Uso de estudio
 

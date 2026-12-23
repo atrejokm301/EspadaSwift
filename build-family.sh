@@ -38,6 +38,9 @@ FAMILY_UDIDS="${FAMILY_UDIDS:?set FAMILY_UDIDS to the iPhone UDID(s) this build 
 mkdir -p "$OUT"
 rm -rf "$OUT/Build" "$ARCHIVE" "$EXPORT"
 
+# The voice's engine is too big for git: built once from two fixed commits.
+"$ROOT/EspadaVoz/fetch-runtime.sh"
+
 echo "==> Regenerating project (xcodegen)"
 xcodegen generate
 

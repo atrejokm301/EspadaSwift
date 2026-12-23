@@ -14,7 +14,7 @@ settings:
     IPHONEOS_DEPLOYMENT_TARGET: "27.0"
     DEVELOPMENT_TEAM: RV23UF9649
     CODE_SIGN_STYLE: Automatic
-    CURRENT_PROJECT_VERSION: 5
+    CURRENT_PROJECT_VERSION: 6
     MARKETING_VERSION: 1.0.1
   configs:
     # Day-to-day Debug: fast compile, LTO off
@@ -47,6 +47,9 @@ packages:
   GRDB:
     url: https://github.com/groue/GRDB.swift
     from: 7.4.0
+  # The voice that reads aloud. Its runtime comes with EspadaVoz/fetch-runtime.sh (build-release.sh runs it).
+  EspadaVoz:
+    path: EspadaVoz
 
 targets:
   EspadaSwift:
@@ -126,12 +129,16 @@ targets:
         # Allow ProMotion > 60 Hz on iPhone (scroll views set preferredFrameRateRange).
         CADisableMinimumFrameDurationOnPhone: true
         UIFileSharingEnabled: true
+        # Reading aloud goes on with the phone locked.
+        UIBackgroundModes: [audio]
         CFBundleDisplayName: Espada
         # Uses no encryption beyond what iOS provides: skips the export-compliance question on upload.
         ITSAppUsesNonExemptEncryption: false
     dependencies:
       - package: GRDB
         product: GRDB
+      - package: EspadaVoz
+        product: EspadaVoz
     scheme:
       testTargets:
         - EspadaSwiftTests

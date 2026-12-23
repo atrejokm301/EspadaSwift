@@ -7,6 +7,7 @@ struct EspadaApp: App {
     @State private var session = StudySession()
     @State private var themes = ThemeManager()
     @State private var chrome = ChromeScrollController()
+    @State private var voice = VoiceReader()
     /// Cold start only: parchment splash until first chapter is ready.
     @State private var showColdSplash = true
 
@@ -22,6 +23,7 @@ struct EspadaApp: App {
                     .environment(session)
                     .environment(themes)
                     .environment(chrome)
+                    .environment(voice)
                     .preferredColorScheme(themes.theme.preferredColorScheme)
                     .tint(themes.theme.accentInk)
 

@@ -109,6 +109,8 @@ final class StudySession {
 
     /// "book:chapter:verse" → HighlightColor.rawValue
     var highlights: [String: String] = [:]
+    /// "book:chapter:verse" → the words of the verse marked on their own.
+    private var wordHighlights: [String: [WordHighlights.Wording]] = [:]
 
     /// Popup from tapping a Strong / Bible ref inside study text.
     var activePeek: StudyPeek?
@@ -126,12 +128,16 @@ final class StudySession {
 
     /// Cancels in-flight study reloads so rapid taps cannot race.
     private var studyLoadTask: Task<Void, Never>?
+    /// The panes being read again for the word already studied (`reloadStudiedWord`).
+    private var studiedWordReload: Task<Void, Never>?
     /// Generation token so a cancelled study task never clears a newer load’s flags.
     private var studyLoadGeneration: UInt64 = 0
     /// Cancels neighbor prefetch when the user jumps again quickly.
     private var prefetchTask: Task<Void, Never>?
     /// Cancels chapter/commentary cascade on rapid navigation or version switch.
     private var navigationTask: Task<Void, Never>?
+    /// The commentary of the verse being read aloud (`followReading`).
+    private var readingTask: Task<Void, Never>?
     /// Debounced green-dot probes (never block reading).
     private var availabilityTask: Task<Void, Never>?
     /// What each badge map was last probed for, whole (place or query, and the modules).
@@ -176,7 +182,7 @@ final class StudySession {
     /// Per-module last positions / queries (survives module switching).
     private var moduleMemory = ModulePositionMemory.load()
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private enum Keys {
         static let book = "espada.book"
         static let chapter = "espada.chapter"
@@ -192,6 +198,7 @@ final class StudySession {
         static let selectedWord = "espada.selectedWord"
         static let strongCode = "espada.strongCode"
         static let highlights = "espada.highlights"
+        static let wordHighlights = "espada.wordHighlights"
         static let companionSpanish = "espada.companionSpanishBible"
         static let companionSpanishFile = "espada.companionSpanishBible.filename"
         static let interlinear = "espada.interlinearMap"
@@ -208,7 +215,9 @@ final class StudySession {
     /// Cap for the recent-verses menu (matches Espada Mobile).
     static let recentVersesLimit = 10
 
-    init() {
+    /// `defaults`: where the place and the word studied are kept. Tests have their own.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         book = defaults.object(forKey: Keys.book) as? Int ?? 43
         chapter = defaults.object(forKey: Keys.chapter) as? Int ?? 3
         verse = defaults.object(forKey: Keys.verse) as? Int ?? 16
@@ -231,6 +240,10 @@ final class StudySession {
         if let data = defaults.data(forKey: Keys.highlights),
            let map = try? JSONDecoder().decode([String: String].self, from: data) {
             highlights = map
+        }
+        if let data = defaults.data(forKey: Keys.wordHighlights),
+           let map = try? JSONDecoder().decode([String: [WordHighlights.Wording]].self, from: data) {
+            wordHighlights = map
         }
         if let data = defaults.data(forKey: Keys.recentVerses),
            let list = try? JSONDecoder().decode([RecentVerse].self, from: data) {
@@ -401,7 +414,7 @@ final class StudySession {
 
         if let strong {
             let target = Set(StrongNormalizer.candidates(strong))
-            for tok in selectedVerseTokens where tok.kind == .word {
+            for tok in selectedVerseTokens where tok.kind == .word && !tok.numberIsGuessed {
                 let match = tok.strongCodes.contains { sc in
                     !Set(StrongNormalizer.candidates(sc)).isDisjoint(with: target)
                 }
@@ -605,6 +618,23 @@ final class StudySession {
             highlights.removeValue(forKey: key)
         }
         persistHighlights()
+    }
+
+    /// The marked words of a verse, in each wording they were marked in (`WordHighlights`).
+    func wordHighlights(for verse: Int) -> [WordHighlights.Wording] {
+        wordHighlights[highlightKey(verse: verse)] ?? []
+    }
+
+    /// Colours some words of a verse, or with nil takes their colour away. `page`: all of its words
+    /// in the Bible on the page, which `words` counts.
+    func setWordHighlight(_ color: HighlightColor?, words: Set<Int>, of page: [String], verse: Int) {
+        guard !words.isEmpty else { return }
+        let key = highlightKey(verse: verse)
+        let marked = WordHighlights.marking(words, color, on: page, in: wordHighlights[key] ?? [])
+        wordHighlights[key] = marked.isEmpty ? nil : marked
+        if let data = try? JSONEncoder().encode(wordHighlights) {
+            defaults.set(data, forKey: Keys.wordHighlights)
+        }
     }
 
     // MARK: - Module selection
@@ -952,6 +982,7 @@ final class StudySession {
     /// cannot leave the UI stuck on “Mapeando…” after cancellation.
     private func scheduleStudyReload(_ work: @escaping @MainActor () async -> Void) {
         studyLoadTask?.cancel()
+        studiedWordReload?.cancel()
         studyLoadGeneration &+= 1
         let gen = studyLoadGeneration
         studyLoadTask = Task { @MainActor in
@@ -1071,9 +1102,10 @@ final class StudySession {
     /// Verified against real groupings — «Hijo» G3588/G5207 → G5207, «Dios»
     /// G3588/G2316 → G2316, «unigénito» G3588/G3439 → G3439.
     ///
-    /// Order is left untouched when the index has not been built, so behaviour degrades
-    /// to the previous ordering rather than to something arbitrary.
+    /// Until the index is open, which is when Léxico is first shown, only the article and the
+    /// object marker are known for what they are, and go last. The rest keep their order.
     static func preferringContentWords(_ hits: [StrongHit], store: ModuleStore?) -> [StrongHit] {
+        let hits = TaggedTwin.primaryFirst(hits, code: \.strong)
         guard hits.count > 1, let store else { return hits }
         let ranked = hits.map { hit -> (hit: StrongHit, frequency: Int) in
             let count = store.concordance(for: hit.strong, limit: 1).total
@@ -1211,6 +1243,30 @@ final class StudySession {
         if verse == before { placeAsked += 1 }
     }
 
+    /// The verse being read aloud is marked like a chosen one, but stays out of the recent
+    /// verses: ten verses heard would push out the ten that the reader went to.
+    func followReading(_ v: Int) {
+        guard v != verse, chapterVerses.contains(where: { $0.verse == v }) else { return }
+        verse = v
+        selectionSource = .verseChange
+        persist()
+        ensureTokensForSelectedVerse()
+        lastCommentaryKey = nil
+        // Only the commentary goes by the verse. Read again at each one, the panes of the word
+        // studied showed a spinner every time, and a long entry went back to its top: they are
+        // left alone, or filled again if `handleMemoryPressure` emptied them. In a task of its
+        // own, so as not to stop one that brings another Bible, dictionary or lexicon.
+        let studied = studyLoadGeneration
+        readingTask?.cancel()
+        readingTask = Task { @MainActor in
+            await reloadCommentary()
+            guard !Task.isCancelled else { return }
+            await reloadStudiedWord(since: studied, onlyIfEmpty: true)
+            guard !Task.isCancelled else { return }
+            scheduleAvailabilityProbe()
+        }
+    }
+
     func selectVerse(_ v: Int) {
         // Prefer a verse that exists in the loaded chapter; otherwise clamp ≥ 1.
         if !chapterVerses.isEmpty {
@@ -1258,6 +1314,7 @@ final class StudySession {
     /// Priority: paint Bible ASAP → commentary → dict/lex → deferred availability.
     private func scheduleNavigationReload(includeChapter: Bool) {
         navigationTask?.cancel()
+        let studied = studyLoadGeneration
         navigationTask = Task { @MainActor in
             if includeChapter {
                 await reloadChapter()
@@ -1266,19 +1323,36 @@ final class StudySession {
             }
             await reloadCommentary()
             guard !Task.isCancelled else { return }
-            if selectedWord != nil || strongCode != nil {
-                await reloadDictionary()
-                guard !Task.isCancelled else { return }
-                await reloadLexicon()
-            }
+            await reloadStudiedWord(since: studied)
+            guard !Task.isCancelled else { return }
             // Cross-refs load only when the CR sheet asks (see CrossReferenceSheet).
             // Availability badges: debounced so they never stall the UI.
             scheduleAvailabilityProbe()
         }
     }
 
+    /// The panes of the word studied read again: after a change of place, of lexicon
+    /// (`onlyLexicon`) or at launch. One tapped or searched for `since` loads them itself, in its
+    /// own place; read here, it could open another one like it. So one still being looked up is
+    /// waited for, and the next one stops this.
+    private func reloadStudiedWord(since studied: UInt64, onlyLexicon: Bool = false, onlyIfEmpty: Bool = false) async {
+        await studyLoadTask?.value
+        guard !Task.isCancelled, studied == studyLoadGeneration,
+              onlyLexicon || selectedWord != nil || strongCode != nil,
+              !onlyIfEmpty || (lexiconEntry == nil && dictionaryResults.isEmpty) else { return }
+        studiedWordReload?.cancel()
+        let reload = Task { @MainActor in
+            if !onlyLexicon { await reloadDictionary() }
+            guard !Task.isCancelled else { return }
+            await reloadLexicon()
+        }
+        studiedWordReload = reload
+        await withTaskCancellationHandler { await reload.value } onCancel: { reload.cancel() }
+    }
+
     private func scheduleModuleChangeReload(kind: ModuleKind) {
         navigationTask?.cancel()
+        let studied = studyLoadGeneration
         navigationTask = Task { @MainActor in
             switch kind {
             case .bible:
@@ -1293,7 +1367,7 @@ final class StudySession {
             case .dictionary:
                 await reloadDictionary()
             case .lexicon:
-                await reloadLexicon()
+                await reloadStudiedWord(since: studied, onlyLexicon: true)
             case .reference:
                 break
             }
@@ -1395,6 +1469,7 @@ final class StudySession {
         let resolveSurface = surface
         let resolveIndex = wordIndex
         let resolveVerse = verseNumber
+        let resolveTokens = selectedVerseTokens
         let hadLinkedStrong = linked.first != nil
 
         scheduleStudyReload {
@@ -1405,7 +1480,9 @@ final class StudySession {
                     surfaceWord: resolveSurface,
                     wordIndex: resolveIndex,
                     verseNumber: resolveVerse,
-                    preferEnrichOnly: hadLinkedStrong
+                    tokens: resolveTokens,
+                    preferEnrichOnly: hadLinkedStrong,
+                    numberIsGuessed: token.numberIsGuessed
                 )
                 guard !Task.isCancelled else { return }
             }
@@ -1420,6 +1497,8 @@ final class StudySession {
                 self.lexiconError = self.strongResolveNote
                     ?? "No se pudo mapear «\(resolveWord)» a Strong. Importe «RV1960+ con números Strong» o iRV 1960+ en Módulos (mapa en segundo plano mientras lee Reina Valera 1960)."
                 await self.reloadDictionary()
+                guard !Task.isCancelled else { return }
+                self.scheduleAvailabilityProbe()
                 return
             }
 
@@ -1678,11 +1757,12 @@ final class StudySession {
         store: ModuleStore,
         book b: Int,
         chapter c: Int,
+        tokens: [VerseToken],
         wordIndex: Int?,
         verseNumber: Int
     ) async -> (codes: [String], title: String)? {
         guard let wordIndex, let biblePath = activeBiblePath else { return nil }
-        let readingWords = selectedVerseTokens.filter(\.isTappableWord).map(\.text)
+        let readingWords = tokens.filter(\.isTappableWord).map(\.text)
         guard wordIndex < readingWords.count else { return nil }
         let bibles = store.modules(of: .bible)
         let twinPath = await Task.detached(priority: .userInitiated) {
@@ -1691,7 +1771,7 @@ final class StudySession {
         guard let twinPath, !Task.isCancelled,
               let raw = try? await store.loadVerseRawAsync(modulePath: twinPath, book: b, chapter: c, verse: verseNumber),
               let codes = TaggedTwin.codesForTap(readingWords: readingWords, wordIndex: wordIndex, twinRaw: raw)
-                ?? Self.bodyOnlyTwinCodes(tokens: selectedVerseTokens, wordIndex: wordIndex, twinRaw: raw)
+                ?? Self.bodyOnlyTwinCodes(tokens: tokens, wordIndex: wordIndex, twinRaw: raw)
         else { return nil }
         let title = bibles.first(where: { $0.path == twinPath }).map { $0.title.isEmpty ? $0.filename : $0.title }
             ?? (twinPath as NSString).lastPathComponent
@@ -1708,6 +1788,13 @@ final class StudySession {
         let bodyIndex = tappable[..<wordIndex].filter { $0.titleIndex == nil }.count
         let bodyWords = tappable.filter { $0.titleIndex == nil }.map(\.text)
         return TaggedTwin.codesForTap(readingWords: bodyWords, wordIndex: bodyIndex, twinRaw: twinRaw)
+    }
+
+    /// The verse's own words, without those of its section titles, and which of them was tapped.
+    private static func ownWords(_ tokens: [VerseToken], tapped wordIndex: Int?) -> (words: [String], index: Int)? {
+        let words = tokens.filter(\.isTappableWord)
+        guard let wordIndex, words.indices.contains(wordIndex), words[wordIndex].titleIndex == nil else { return nil }
+        return (words.filter { $0.titleIndex == nil }.map(\.text), words[..<wordIndex].count { $0.titleIndex == nil })
     }
 
     /// Show the twin's codes (content code first) with the interlinear's original word for the
@@ -1811,13 +1898,16 @@ final class StudySession {
 
     /// Map Spanish word → Strong’s using the **silent** interlinear map module.
     /// Reading Bible stays RV1960; iRV is only opened as SQLite lookup (never the UI text).
+    /// `tokens`: the verse's as they stood when the `wordIndex`-th word was tapped.
     @MainActor
     private func resolveStrongsForCurrentSelection(
         word: String,
         surfaceWord: String? = nil,
         wordIndex: Int?,
         verseNumber: Int,
-        preferEnrichOnly: Bool
+        tokens: [VerseToken] = [],
+        preferEnrichOnly: Bool,
+        numberIsGuessed: Bool = false
     ) async {
         guard let store else {
             isResolvingStrongs = false
@@ -1861,7 +1951,7 @@ final class StudySession {
         // word for display.
         let (tapBook, tapChapter) = (book, chapter)
         let twin = await twinCodesForTap(
-            store: store, book: tapBook, chapter: tapChapter, wordIndex: wordIndex, verseNumber: verseNumber
+            store: store, book: tapBook, chapter: tapChapter, tokens: tokens, wordIndex: wordIndex, verseNumber: verseNumber
         )
         // A newer tap cancelled this one: no interlinear lookups behind it on the serial queue.
         guard !Task.isCancelled else { return }
@@ -1893,43 +1983,44 @@ final class StudySession {
         }
 
         do {
+            let reading = Self.ownWords(tokens, tapped: wordIndex)
             // Try surface form, cleaned form, and with/without wordIndex until we get hits
             var result = try await store.resolveStrongsAsync(
-                bookNumber: book,
-                chapter: chapter,
+                bookNumber: tapBook,
+                chapter: tapChapter,
                 verse: verseNumber,
                 word: probeWord,
-                wordIndex: wordIndex,
+                wordIndex: wordIndex, reading: reading,
                 interlinearModules: candidates
             )
             if result.hits.isEmpty, probeWord.caseInsensitiveCompare(word) != .orderedSame {
                 result = try await store.resolveStrongsAsync(
-                    bookNumber: book,
-                    chapter: chapter,
+                    bookNumber: tapBook,
+                    chapter: tapChapter,
                     verse: verseNumber,
                     word: word,
-                    wordIndex: wordIndex,
+                    wordIndex: wordIndex, reading: reading,
                     interlinearModules: candidates
                 )
             }
             // Positional index from plain RV often misaligns with interlinear — retry without index
             if result.hits.isEmpty, wordIndex != nil {
                 result = try await store.resolveStrongsAsync(
-                    bookNumber: book,
-                    chapter: chapter,
+                    bookNumber: tapBook,
+                    chapter: tapChapter,
                     verse: verseNumber,
                     word: probeWord,
-                    wordIndex: nil,
+                    wordIndex: nil, reading: reading,
                     interlinearModules: candidates
                 )
             }
             if result.hits.isEmpty, wordIndex != nil, probeWord.caseInsensitiveCompare(word) != .orderedSame {
                 result = try await store.resolveStrongsAsync(
-                    bookNumber: book,
-                    chapter: chapter,
+                    bookNumber: tapBook,
+                    chapter: tapChapter,
                     verse: verseNumber,
                     word: word,
-                    wordIndex: nil,
+                    wordIndex: nil, reading: reading,
                     interlinearModules: candidates
                 )
             }
@@ -1940,32 +2031,18 @@ final class StudySession {
                 || selectedWord == nil
             guard stillSelected else { return }
 
-            if preferEnrichOnly, result.hits.isEmpty {
-                // Keep the Strong we already have on the token
-                if let existing = strongCode {
-                    setLexiconSearchToStrong(existing)
-                }
-                isResolvingStrongs = false
-                return
-            }
-
-            if preferEnrichOnly, !result.hits.isEmpty {
-                if let existing = strongCode {
-                    let match = result.hits.first {
-                        StrongNormalizer.normalize($0.strong) == StrongNormalizer.normalize(existing)
-                    } ?? result.hits.first
-                    if let match {
-                        strongHits = result.hits
-                        setLexiconSearchToStrong(match.strong)
-                    }
+            if preferEnrichOnly {
+                // The word has its own numbers, and they stand: the interlinear adds the original
+                // word to them. (Its list for the word had the article first, or another number
+                // altogether, and Léxico opened that.) One it only has from the word before gives
+                // way, unless the interlinear has it for this word too, or nothing.
+                let linked = strongHits.map(\.strong)
+                let found = Set(result.hits.map { StrongNormalizer.normalize($0.strong) })
+                if !numberIsGuessed || found.isEmpty || !found.isDisjoint(with: linked.map(StrongNormalizer.normalize)) {
+                    applyTwinCodes(linked, title: activeBibleTitle ?? "", word: word, enrichFrom: result.hits)
                 } else {
                     applyStrongResolve(result)
-                    return
                 }
-                strongResolveNote = result.note.isEmpty ? nil : result.note
-                isResolvingStrongs = false
-                rememberCurrentLexiconQuery()
-                persist()
                 return
             }
 
@@ -2038,6 +2115,11 @@ final class StudySession {
         scheduleStudyReload {
             await self.reloadDictionary()
             guard !Task.isCancelled else { return }
+            // Its entry was still being read, from another lexicon or at launch: this stopped it.
+            if self.lexiconEntry == nil, self.lexiconStrongForSearchBar != nil {
+                await self.reloadLexicon()
+                guard !Task.isCancelled else { return }
+            }
             self.scheduleAvailabilityProbe()
         }
     }
@@ -2295,6 +2377,7 @@ final class StudySession {
     func handleMemoryPressure() {
         prefetchTask?.cancel()
         navigationTask?.cancel()
+        readingTask?.cancel()
         availabilityTask?.cancel()
         lastCommentaryKey = nil
         loadingChapterKey = nil
@@ -2549,14 +2632,20 @@ final class StudySession {
 
         isLoadingLexicon = true
         lexiconError = nil
+        let generation = studyLoadGeneration
         defer {
-            isLoadingLexicon = false
-            isResolvingStrongs = false
+            // (A tap or a search made since is still loading, and says itself when it ends.)
+            if generation == studyLoadGeneration {
+                isLoadingLexicon = false
+                isResolvingStrongs = false
+            }
         }
 
         // ── Step A: ensure we have a Strong code (Spanish → H/G via interlinear) ──
+        // (Not for a word tapped in its verse. It was looked up there, in its own place; if it has
+        // no number, this found that of another one like it, or of one in the verse gone to since.)
         var strongQuery = lexiconStrongForSearchBar
-        if strongQuery == nil, let spanish = selectedWord, !spanish.isEmpty,
+        if strongQuery == nil, studiedToken == nil, let spanish = selectedWord, !spanish.isEmpty,
            StrongResolve.isPlausibleSpanishGloss(spanish) {
             isResolvingStrongs = true
             await resolveStrongsForCurrentSelection(
@@ -2829,23 +2918,18 @@ final class StudySession {
 
     @MainActor
     func refreshAll() async {
+        let studied = studyLoadGeneration
         await reloadChapter()
         ensureTokensForSelectedVerse()
         await reloadCommentary()
-        if selectedWord != nil || strongCode != nil {
-            await reloadDictionary()
-            await reloadLexicon()
-        }
+        await reloadStudiedWord(since: studied)
         scheduleAvailabilityProbe()
     }
 
     /// After launch: restore last location modules AND study selection queries.
     @MainActor
     func restoreStudyQueries() async {
-        if selectedWord != nil || strongCode != nil {
-            await reloadDictionary()
-            await reloadLexicon()
-        }
+        await reloadStudiedWord(since: 0)
         scheduleAvailabilityProbe()
     }
 

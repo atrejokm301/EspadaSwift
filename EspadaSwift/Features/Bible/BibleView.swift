@@ -5,15 +5,18 @@ struct BibleView: View {
     @Environment(ModuleStore.self) private var store
     @Environment(ThemeManager.self) private var themes
     @Environment(ChromeScrollController.self) private var chrome
+    @Environment(VoiceReader.self) private var voice: VoiceReader?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.espadaWideWindow) private var wideWindow
     @Environment(\.espadaSidewaysWindow) private var sidewaysWindow
 
     @State private var showThemePicker = false
     @State private var showCrossReferences = false
-    @State private var highlightVerse: Int?
+    @State private var highlightVerse: HeldVerse?
     /// The verse held on the iPhone Duo's inner display: its panel opens beside it.
     @State private var heldVerse: HeldVerse?
+    /// «Escuchar desde aquí» was chosen in the held verse's panel, which is closing.
+    @State private var listenFrom: Int?
     /// Study mode: tappable words + Strong chips (needed for dict/lex sync).
     /// Off = denser reading; on = word study.
     @State private var studyMode = true
@@ -122,6 +125,12 @@ struct BibleView: View {
                             .presentationCompactAdaptation(.sheet)
                     }
                 }
+                // The book has it in its rail: two of them would each open the panel.
+                if !bookLayoutActive {
+                    ToolbarItem(placement: .topBarLeading) {
+                        ListenButton(inBar: true) { chrome.show() }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     ModulePickerMenu(
                         title: "Biblia",
@@ -154,6 +163,10 @@ struct BibleView: View {
             }
             .onChange(of: chapterIdentity) { _, _ in
                 bookState.placeList(at: nil)
+                // A voice reading aloud goes on to the next chapter by itself: a colour chosen in
+                // the panel would have gone on that one's verse.
+                heldVerse = nil
+                highlightVerse = nil
             }
             .onAppear {
                 chrome.keepsTabBarVisible = bookLayoutActive
@@ -164,15 +177,12 @@ struct BibleView: View {
             .sheet(isPresented: $showCrossReferences) {
                 CrossReferenceSheet()
             }
-            .sheet(item: Binding(
-                get: { highlightVerse.map { IdentifiedVerse(id: $0) } },
-                set: { highlightVerse = $0?.id }
-            )) { item in
-                versePanel(item.id)
+            .sheet(item: $highlightVerse) { held in
+                versePanel(held)
             }
             .coordinateSpace(.named(HeldVerse.space))
-            .popover(item: $heldVerse, attachmentAnchor: .rect(.rect(heldVerse?.frame ?? .zero)), arrowEdge: nil) { held in
-                versePanel(held.id)
+            .popover(item: $heldVerse, attachmentAnchor: .rect(.rect(panelPlace.anchor)), arrowEdge: panelPlace.edge) { held in
+                versePanel(held)
                     .presentationCompactAdaptation(.sheet)
             }
             // The phone turned or unfolded: the verse stands somewhere else now.
@@ -187,32 +197,62 @@ struct BibleView: View {
 
     /// A hold on a verse: its panel opens beside it where there is room, else as a sheet.
     private func openVersePanel(_ held: HeldVerse) {
-        if EspadaAdaptive.opensBeside(wideWindow: wideWindow) { heldVerse = held } else { highlightVerse = held.id }
+        if EspadaAdaptive.opensBeside(wideWindow: wideWindow) { heldVerse = held } else { highlightVerse = held }
+    }
+
+    /// Where the held verse's panel points, and which of its edges carries the arrow. It opens to
+    /// the side, with the screen's whole height for the verse's words: under the verse or over it
+    /// they had to be scrolled. In the book that is over the facing page. In the list, where a verse
+    /// is as wide as the page, it opens from the verse's middle, or as far before it as the panel
+    /// needs on a phone held upright (its width, and 24 pt for its arrow and the screen's edge).
+    private var panelPlace: (anchor: CGRect, edge: Edge?) {
+        guard let verse = heldVerse?.frame else { return (.zero, nil) }
+        if bookLayoutActive { return (verse, verse.midX < contentSize.width / 2 ? .leading : .trailing) }
+        let end = min(verse.midX, contentSize.width - EspadaAdaptive.duoPopoverIdeal.width - 24)
+        return (CGRect(x: verse.minX, y: verse.minY, width: max(0, end - verse.minX), height: verse.height), .leading)
     }
 
     /// What a held verse can have done to it: a highlight, its copy, its commentary.
-    private func versePanel(_ verse: Int) -> some View {
+    private func versePanel(_ held: HeldVerse) -> some View {
+        let verse = held.id
         let reference = BibleBooks.reference(book: session.book, chapter: session.chapter, verse: verse)
+        let row = session.chapterVerses.first(where: { $0.verse == verse })
+        let words = row.flatMap { MarkableVerse($0, wordings: session.wordHighlights(for: verse), held: held.word) }
         return HighlightSheet(
             reference: reference,
             current: session.highlightColor(for: verse),
             copyText: VerseCopyText.make(
                 // As the reader shows it (no Strong codes, the red letters' text).
-                text: session.chapterVerses.first(where: { $0.verse == verse }).map { row in
-                    ESwordText.spoken(RedLetterText.runs(raw: row.body, plainFallback: row.plain, rtfCell: row.bodyIsRTF))
-                },
+                text: row.map(\.shownText),
                 reference: reference,
-                bible: store.modules.first(where: { $0.path == session.activeBiblePath })?.displayName
+                bible: activeBibleName
             ),
+            words: words,
             onPick: { color in
                 session.setHighlight(color, verse: verse)
+            },
+            onPickWords: { color, picked in
+                guard let words else { return }
+                session.setWordHighlight(color, words: picked, of: words.words.list, verse: verse)
             },
             onOpenCommentary: {
                 session.selectVerse(verse)
                 session.focusedTab = .commentary
                 session.focusToken = UUID()
-            }
+            },
+            onListen: voice == nil ? nil : { listenFrom = verse }
         )
+        // Once the panel is gone: the voice's own may have to open in its place.
+        .onDisappear {
+            guard let verse = listenFrom else { return }
+            listenFrom = nil
+            chrome.show()
+            voice?.listen(session, bible: activeBibleName, from: verse)
+        }
+    }
+
+    private var activeBibleName: String? {
+        store.modules.first(where: { $0.path == session.activeBiblePath })?.displayName
     }
 
     /// Under system frosted nav: floating glass pills (Kavsoft / Fitness+ style).
@@ -484,14 +524,12 @@ private struct EnclosingScrollView: UIViewRepresentable {
     }
 }
 
-private struct IdentifiedVerse: Identifiable {
-    let id: Int
-}
-
 /// A verse held under a finger, and where it stands in the reader (`HeldVerse.space`).
 struct HeldVerse: Identifiable {
     let id: Int
     let frame: CGRect
+    /// Which of its words was held, when it is the verse open for study.
+    var word: Int?
 
     static let space = "espada.reader"
 
@@ -521,7 +559,10 @@ struct VerseBlockView: View {
     let onHighlight: (HeldVerse) -> Void
     /// Set by a hold until this drawing of the verse has said where it stands (a verse cut between
     /// two pages is drawn on both).
-    @State private var isHeld = false
+    @State private var hold: Hold?
+    private struct Hold {
+        let word: Int?
+    }
 
     var body: some View {
         let selected = !measuring && row.verse == session.verse
@@ -540,20 +581,21 @@ struct VerseBlockView: View {
                 row: row,
                 isSelected: selected,
                 highlight: measuring ? nil : session.highlightColor(for: row.verse),
+                marks: measuring ? [] : session.wordHighlights(for: row.verse),
                 tokens: studied ? session.selectedVerseTokens.verseBody : nil,
                 studyMode: studyMode,
                 onSelect: {
                     session.selectVerse(row.verse)
                 },
-                onHighlight: { isHeld = true }
+                onHighlight: { place in hold = Hold(word: place.flatMap(word(at:))) }
             )
             .background {
                 // Asked once, on a hold: nothing measures the verses while they scroll.
-                if isHeld {
+                if let hold {
                     GeometryReader { proxy in
                         Color.clear.onAppear {
-                            isHeld = false
-                            onHighlight(HeldVerse(id: row.verse, frame: HeldVerse.visibleFrame(proxy)))
+                            self.hold = nil
+                            onHighlight(HeldVerse(id: row.verse, frame: HeldVerse.visibleFrame(proxy), word: hold.word))
                             session.selectVerse(row.verse)
                         }
                     }
@@ -571,6 +613,14 @@ struct VerseBlockView: View {
             }
         }
     }
+
+    /// Which word of the verse was held, counted as its panel does.
+    private func word(at place: Range<Int>) -> Int? {
+        func runs(codes: Bool) -> [BibleTextRun] {
+            RedLetterText.runs(raw: row.body, plainFallback: row.plain, rtfCell: row.bodyIsRTF, codes: codes)
+        }
+        return VerseWords(runs(codes: studyMode), reading: runs(codes: false)).index(at: place)
+    }
 }
 
 struct VerseRowView: View {
@@ -579,11 +629,14 @@ struct VerseRowView: View {
     let row: VerseRow
     let isSelected: Bool
     let highlight: HighlightColor?
+    /// Its words with a colour of their own.
+    let marks: [WordHighlights.Wording]
     /// The verse's words while it is the one open for study; nil otherwise.
     let tokens: [VerseToken]?
     let studyMode: Bool
     let onSelect: () -> Void
-    let onHighlight: () -> Void
+    /// With the place of the word that was held, on the verse open for study.
+    let onHighlight: (Range<Int>?) -> Void
 
     private let corner: CGFloat = 18
     /// Space above the first line and below the last, inside the selection box.
@@ -611,12 +664,13 @@ struct VerseRowView: View {
                 studyTokens: tokens,
                 // Only the open verse has words to hold. An action cannot be compared, so one
                 // given to every verse had each of them drawn again on every tap.
-                onHoldWord: tokens == nil ? nil : onHighlight,
-                onFill: isSelected || highlight != nil
+                onHoldWord: tokens == nil ? nil : { onHighlight($0) },
+                marks: marks,
+                onFill: isSelected || highlight != nil || !marks.isEmpty
             )
             .contentShape(Rectangle())
             .onTapGesture { onSelect() }
-            .onLongPressGesture(minimumDuration: Self.holdTime) { onHighlight() }
+            .onLongPressGesture(minimumDuration: Self.holdTime) { onHighlight(nil) }
         }
         .padding(.horizontal, ReadingMetrics.rowInset(fontSize: themes.bodyFontSize))
         .padding(.vertical, Self.verticalPadding)
@@ -629,7 +683,7 @@ struct VerseRowView: View {
                 .strokeBorder(isSelected ? themes.theme.selectionStroke : Color.clear, lineWidth: 1.25)
         )
         // The verse text is not selectable: VoiceOver reaches highlighting and copying here.
-        .accessibilityAction(named: Text("Resaltar o copiar")) { onHighlight() }
+        .accessibilityAction(named: Text("Resaltar o copiar")) { onHighlight(nil) }
     }
 
     private var backgroundFill: Color {

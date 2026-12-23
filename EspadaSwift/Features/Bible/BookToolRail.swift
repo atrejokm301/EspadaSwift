@@ -41,7 +41,8 @@ struct BookToolRail: View {
     }
 
     var body: some View {
-        VStack(spacing: 18) {
+        // 12 pt between the groups: with «Escuchar» among them, 18 ran past the Duo's screen.
+        VStack(spacing: 12) {
             PassageControl(axis: .vertical)
             VStack(spacing: 10) {
                 // `.leading`: the arrow on the popover's leading edge, so it opens to the
@@ -78,6 +79,7 @@ struct BookToolRail: View {
                     studyMode.toggle()
                     if studyMode { session.ensureTokensForSelectedVerse() }
                 }
+                ListenButton(arrowEdge: .leading)
             }
             // Page turns, like a tap on a page's outer edge: they were chapter buttons, and
             // the reader took them for page arrows (Kevin, 2026-12-06). At a chapter's edge they

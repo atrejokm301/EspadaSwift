@@ -342,6 +342,9 @@ struct LexiconView: View {
                         .foregroundStyle(themes.theme.primaryText)
                         .textSelection(.enabled)
                 }
+                if let word = [entry.originalScript, entry.topic].first(where: ScriptText.isPrimarilyHebrewOrGreek) {
+                    SayWordButton(word: word)
+                }
             }
             if !entry.pronunciation.isEmpty {
                 Text(entry.pronunciation)
@@ -552,11 +555,14 @@ struct LexiconView: View {
             ColumnsOrStack(spacing: 12) {
                 // LEFT: original language + pronunciation
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(originalLabel)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(themes.theme.secondaryText)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                    HStack(spacing: 8) {
+                        Text(originalLabel)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(themes.theme.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        if !greek.isEmpty { SayWordButton(word: greek) }
+                    }
                     if !greek.isEmpty {
                         if let s = strong, !s.isEmpty {
                             Button {

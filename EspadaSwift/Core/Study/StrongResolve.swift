@@ -33,9 +33,14 @@ struct ResolveStrongsResult: Codable, Equatable, Sendable {
 /// One Spanish gloss group parsed from interlinear markup.
 struct InterlinearToken: Equatable, Hashable, Sendable {
     var spanish: String
+    /// None for a word the interlinear gives no number to: it is kept for its place among the others.
     var strongs: [String]
     var greek: String
     var translit: String
+    /// What the Spanish adds to this word of the original, set in grey before it («se» of «se
+    /// pierda») and after it.
+    var before: [String] = []
+    var after: [String] = []
 }
 
 // MARK: - Pure resolve pipeline
@@ -263,6 +268,10 @@ enum StrongResolve {
         let b = normalizeLemma(spanish)
         guard !a.isEmpty, !b.isEmpty else { return 0 }
         if a == b { return 100 }
+        // A small word is no part of a longer one («de» was found in «dejó»), only of a phrase.
+        let (less, more) = a.count < b.count ? (a, spanish) : (b, word)
+        if SmallWords.contains(less),
+           !more.split(whereSeparator: \.isWhitespace).contains(where: { normalizeLemma(String($0)) == less }) { return 0 }
         if a.hasPrefix(b) || b.hasPrefix(a) { return 80 }
         if stemMatch(a, b) { return 75 }
         // Shared prefix: deleitate / deleitaras → "deleita" (7)
@@ -326,7 +335,7 @@ enum StrongResolve {
     /// 2) RV1960+ “con Strong” (`palabra <num>H123</num>`) — used when reading **plain** Reina Valera 1960
     static func parseStrongsMapTokens(_ raw: String) -> [InterlinearToken] {
         let blu = parseInterlinearTokens(raw)
-        if !blu.isEmpty { return blu }
+        if blu.contains(where: { !$0.strongs.isEmpty }) { return blu }
         return parseWordStrongTokens(raw)
     }
 
@@ -367,8 +376,11 @@ enum StrongResolve {
             }()
 
             let before = String(text[prevBluEnd..<fullRange.lowerBound])
+            let grey = greyWords(in: before)
+            if !tokens.isEmpty { tokens[tokens.count - 1].after += grey.back }
             let strongs = collectStrongs(in: before)
             if strongs.isEmpty {
+                tokens.append(InterlinearToken(spanish: spanish, strongs: [], greek: "", translit: "", before: grey.on))
                 prevBluEnd = fullRange.upperBound
                 continue
             }
@@ -391,11 +403,54 @@ enum StrongResolve {
                 spanish: spanish,
                 strongs: strongs,
                 greek: greek,
-                translit: translit
+                translit: translit,
+                before: grey.on
             ))
             prevBluEnd = fullRange.upperBound
         }
+        if !tokens.isEmpty { tokens[tokens.count - 1].after += greyWords(in: String(text[prevBluEnd...])).back }
         return tokens
+    }
+
+    private static let greyWord = try? NSRegularExpression(
+        pattern: #"(?i)<(grk|heb)>\s*([→←])\s*</\1>\s*<span[^>]*#C0C0C0[^>]*>([^<]*)</span>"#
+    )
+
+    /// The words an interlinear sets in grey, by the way their arrow points: `back` to the word of
+    /// the original before them («aquel ← que»), or `on` to the next («→ para ἵνα que»).
+    private static func greyWords(in chunk: String) -> (back: [String], on: [String]) {
+        guard chunk.contains("#C0C0C0"), let greyWord else { return ([], []) }
+        let text = chunk as NSString
+        var out: (back: [String], on: [String]) = ([], [])
+        for match in greyWord.matches(in: chunk, range: NSRange(location: 0, length: text.length)) {
+            let word = cleanInline(text.substring(with: match.range(at: 3)))
+            guard !word.isEmpty else { continue }
+            if text.substring(with: match.range(at: 2)) == "←" { out.back.append(word) } else { out.on.append(word) }
+        }
+        return out
+    }
+
+    /// The very word that was tapped, the `index`-th of the verse's own `words`, as an interlinear
+    /// has it: the two are lined up word for word, so the third «de» is the third. Without a number
+    /// if it has none there; nil if it has no such word, and in a map that is no interlinear.
+    static func tapped(_ word: String, at index: Int, of words: [String], in tokens: [InterlinearToken]) -> InterlinearToken? {
+        guard words.indices.contains(index), tokens.contains(where: { !$0.greek.isEmpty }) else { return nil }
+        let there = tokens.flatMap { token in
+            VerseWordMap.words(in: (token.before + [token.spanish] + token.after).joined(separator: " ")).map { (text: $0.text, token: token) }
+        }
+        return WordHighlights.pairs(words, there.map(\.text))[index].map { named(word, there[$0].token) }
+    }
+
+    /// The word of the original that `word` is set in grey beside, for a word the interlinear does
+    /// not have by itself: that one always goes first. None if there are several.
+    static func adding(_ word: String, in tokens: [InterlinearToken]) -> [InterlinearToken] {
+        let wanted = normalizeLemma(word)
+        let beside = tokens.filter { !$0.strongs.isEmpty && ($0.before + $0.after).contains { normalizeLemma($0) == wanted } }
+        return Set(beside.map(\.strongs)).count == 1 ? [named(word, beside[0])] : []
+    }
+
+    private static func named(_ word: String, _ token: InterlinearToken) -> InterlinearToken {
+        InterlinearToken(spanish: word, strongs: token.strongs, greek: token.greek, translit: token.translit)
     }
 
     /// Parse **RV1960 con números Strong** (and similar) verse text:
@@ -405,7 +460,11 @@ enum StrongResolve {
     /// Each `<num>H/G…</num>` is paired with the last Spanish word before it.
     static func parseWordStrongTokens(_ raw: String) -> [InterlinearToken] {
         guard !raw.isEmpty else { return [] }
-        let text = raw.count > 200_000 ? String(raw.prefix(200_000)) : raw
+        // Grammar codes stand between a word and its number («en <tvm>P</tvm> <num>G1519</num>»):
+        // read as the word, «para» was found in that «P». Some copies raise every tag (`<sup>`), and
+        // numbers from H9000 are those of a prefix or an ending.
+        let text = (raw.count > 200_000 ? String(raw.prefix(200_000)) : raw)
+            .replacingOccurrences(of: #"(?i)<tvm>[^<]*</tvm>|</?sup\s*>|<num>\s*H9\d{3}\s*</num>"#, with: " ", options: .regularExpression)
 
         guard let numRe = try? NSRegularExpression(
             pattern: #"(?i)<num>\s*([HG]\s*\d+)\s*</num>"#,
@@ -418,6 +477,8 @@ enum StrongResolve {
 
         var tokens: [InterlinearToken] = []
         var prevEnd = text.startIndex
+        /// The number before this one went to a word: one right after it is the same word's.
+        var hasWord = false
 
         for match in matches {
             guard let fullRange = Range(match.range, in: text),
@@ -426,10 +487,14 @@ enum StrongResolve {
                   let code = normalizeStrong(String(text[codeRange])) else { continue }
 
             let before = String(text[prevEnd..<fullRange.lowerBound])
-            let spanish = lastSpanishWord(in: before)
             prevEnd = fullRange.upperBound
-
-            guard !spanish.isEmpty, isPlausibleSpanishGloss(spanish) else { continue }
+            if before.allSatisfy(\.isWhitespace) {
+                if hasWord { tokens[tokens.count - 1].strongs.append(code) }
+                continue
+            }
+            let spanish = lastSpanishWord(in: before)
+            hasWord = !spanish.isEmpty && isPlausibleSpanishGloss(spanish)
+            guard hasWord else { continue }
 
             tokens.append(InterlinearToken(
                 spanish: spanish,
@@ -1167,7 +1232,7 @@ enum StrongResolve {
             probes.insert(word, at: 0)
         }
 
-        let chosen = chooseTokens(probes: probes, wordIndex: wordIndex, tokens: tokens)
+        let chosen = chooseTokens(probes: probes, wordIndex: wordIndex, tokens: tokens.filter { !$0.strongs.isEmpty })
         if chosen.isEmpty {
             let title = interlinearTitle.isEmpty ? "interlineal" : interlinearTitle
             return ResolveStrongsResult(
