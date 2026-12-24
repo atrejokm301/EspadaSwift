@@ -32,6 +32,11 @@ struct LibraryView: View {
                     sectionHeader("Resaltados")
                     HighlightsCard()
 
+                    if Explainer.isSupported {
+                        sectionHeader("Explicaciones")
+                        ExplanationsCard()
+                    }
+
                     ForEach(ModuleKind.allCases.filter { $0 != .reference }, id: \.self) { kind in
                         let list = store.modules.filter { $0.kind == kind }
                         sectionHeader("\(kind.spanishTitle) (\(list.count))")

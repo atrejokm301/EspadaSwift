@@ -181,6 +181,12 @@ enum AppTheme: String, CaseIterable, Identifiable, Codable, Sendable {
         accent.opacity(preferredColorScheme == .dark ? 0.26 : 0.14)
     }
 
+    /// Behind a phrase in a study text, the one an explanation speaks of. (Any stronger, and a
+    /// reference inside it is hard to read in the dark.)
+    var litFill: Color {
+        accent.opacity(preferredColorScheme == .dark ? 0.30 : 0.24)
+    }
+
     var selectionStroke: Color {
         accent.opacity(0.45)
     }

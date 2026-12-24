@@ -2,10 +2,17 @@ import CryptoKit
 import Foundation
 
 /// ZONOS3-Mini's files: fetched once when the reader asks for the voice, checked, and kept on this
-/// device. The model is Zyphra's, under the Apache 2.0 licence.
+/// device. The model is Zyphra's, under the Apache 2.0 licence. (The model of «Explicar» comes the
+/// same way.)
 public struct VoiceFiles: Sendable {
     public struct File: Sendable {
         public let path: String, bytes: Int64, sha256: String
+
+        public init(path: String, bytes: Int64, sha256: String) {
+            self.path = path
+            self.bytes = bytes
+            self.sha256 = sha256
+        }
     }
     /// A fixed revision, so the files can never change under the app.
     static let source = URL(string: "https://huggingface.co/Zyphra/ZONOS3-Mini/resolve/8843977b1f3340c2bd8d7082692809ad5189e33c/")!
@@ -25,8 +32,13 @@ public struct VoiceFiles: Sendable {
     let network: @Sendable () async -> VoiceDownload.Network
 
     public init(folder: URL, files: [File] = Self.zonos) {
-        self.init(folder: folder, files: files, source: Self.source) {
-            let system = URLSessionConfiguration.background(withIdentifier: "\(Bundle.main.bundleIdentifier ?? "espada").voz")
+        self.init(folder: folder, files: files, source: Self.source, name: "voz")
+    }
+
+    /// `name`: how the system tells one download of the app from another.
+    public init(folder: URL, files: [File], source: URL, name: String) {
+        self.init(folder: folder, files: files, source: source) {
+            let system = URLSessionConfiguration.background(withIdentifier: "\(Bundle.main.bundleIdentifier ?? "espada").\(name)")
             // The reader waits for it: not when the system finds it best.
             system.isDiscretionary = false
             // What came is put in its place the next time the app is used: no need to wake it.
@@ -45,6 +57,9 @@ public struct VoiceFiles: Sendable {
         self.configuration = configuration
         self.network = network
     }
+
+    /// Now it would come over the phone's data, or another phone's.
+    public func costsData() async -> Bool { await network().costs }
 
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
 

@@ -56,7 +56,7 @@ struct VoicePanel: View {
                             .font(.subheadline)
                             .foregroundStyle(theme.primaryText)
                             .tint(theme.accent)
-                        NavigationLink("Licencias de las voces") { VoiceLicencesView() }
+                        NavigationLink("Licencias de las voces") { LicencesView(all: VoiceLicences.all, text: VoiceLicences.text) }
                             .font(.footnote)
                             .foregroundStyle(theme.accentInkOnGlass)
                             .frame(minHeight: 30)
@@ -295,14 +295,16 @@ struct VoicePanel: View {
     }
 }
 
-/// The licences that come with the voices.
-struct VoiceLicencesView: View {
+/// The licences that come with the voices, or with the model of «Explicar».
+struct LicencesView: View {
     @Environment(ThemeManager.self) private var themes
+    let all: [(title: String, file: String)]
+    let text: (String) -> String
 
     var body: some View {
-        List(VoiceLicences.all, id: \.file) { licence in
+        List(all, id: \.file) { licence in
             NavigationLink(licence.title) {
-                LicenceText(file: licence.file)
+                LicenceText(text: text(licence.file))
                     .navigationTitle(licence.title)
             }
             .foregroundStyle(themes.theme.primaryText)
@@ -316,13 +318,13 @@ struct VoiceLicencesView: View {
 
     private struct LicenceText: View {
         @Environment(ThemeManager.self) private var themes
-        let file: String
+        let text: String
 
         var body: some View {
             ScrollView {
                 // By paragraphs: the long ones are too much for a single text.
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(VoiceLicences.text(file).components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, part in
+                    ForEach(Array(text.components(separatedBy: "\n\n").enumerated()), id: \.offset) { _, part in
                         Text(part).font(.caption)
                     }
                 }

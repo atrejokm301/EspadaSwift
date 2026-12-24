@@ -297,34 +297,42 @@ struct DictionaryView: View {
 
     @ViewBuilder
     private func entryRow(_ entry: DictEntry) -> some View {
+        let explainID = entry.explainID(in: session.activeDictionaryPath)
+        let sections = entry.sectionsCoverEntry ? entry.sections : []
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(entry.topic)
-                    .font(themes.headlineFont)
-                    .foregroundStyle(themes.theme.primaryText)
-                    .accessibilityAddTraits(.isHeader)
-                if let code = entry.relatedStrong {
-                    // Same badge as «Strong» in the library list.
-                    Text("relacionado · \(code)")
-                        .font(.caption2.weight(.bold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(themes.theme.accent.opacity(0.15), in: Capsule())
-                        .foregroundStyle(themes.theme.accentInk)
-                        .fixedSize()
-                        .accessibilityLabel("Artículo del concepto, hallado por el número Strong \(code)")
+            ExplainHeading(id: explainID, name: entry.topic, isBare: entry.isBare, text: {
+                ExplainableText(entry, sections: sections, book: store.title(of: session.activeDictionaryPath, or: "Diccionario"))
+            }) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(entry.topic)
+                        .font(themes.headlineFont)
+                        .foregroundStyle(themes.theme.primaryText)
+                        .accessibilityAddTraits(.isHeader)
+                    if let code = entry.relatedStrong {
+                        // Same badge as «Strong» in the library list.
+                        Text("relacionado · \(code)")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(themes.theme.accent.opacity(0.15), in: Capsule())
+                            .foregroundStyle(themes.theme.accentInk)
+                            .fixedSize()
+                            .accessibilityLabel("Artículo del concepto, hallado por el número Strong \(code)")
+                    }
                 }
             }
             // Tappable Strong / refs inside dictionary articles; a combined dictionary's
             // article is drawn one work at a time, under its title.
             if entry.long == nil {
-                StudySectionsText(plain: entry.plain, sections: entry.sectionsCoverEntry ? entry.sections : [])
+                StudySectionsText(plain: entry.plain, sections: sections)
+                    .litByExplanation(explainID)
             }
         }
         // A card with room inside, as in Léxicos: the article ran edge to edge on the Duo.
         .espadaStudyCardRow(entry.long == nil ? .whole : .top)
         if let long = entry.long {
             LongEntryRows(entry: long) { session.openStudyLink($0) }
+                .litByExplanation(explainID)
         }
     }
 

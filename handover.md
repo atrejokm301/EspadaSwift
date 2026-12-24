@@ -1141,6 +1141,67 @@ they open the prefix's own entry, or that of the word they go with, and a line o
 
 ---
 
+## Explaining the study texts («Explicar») — 2026-12-24, for beta build 10
+
+Beside each entry of Comentarios, Diccionarios and Léxicos. A model on the device, Gemma 4 E4B, says its main ideas in simple Spanish, over the
+text itself, which stays. There is no definition of words: tried, wrong too often, and dropped.
+
+- **The rule that works** (`Explanation.rules`): first copy a phrase of the book, then say *that phrase* simply. Asked freely it wrote well and got
+  one sentence in nine wrong (who did what, a name, a century); this way 2 of 162 lines, over 46 entries. A line whose phrase does
+  not stand in the text is thrown away (`PhraseFinder`: letters and numbers alone). The phrase is also what a touch on the line lights
+  (`\.litPhrase`), so the reader can check. The card always says that an AI wrote it.
+- **What it is asked** (`Explanation.question`): a note on a verse goes with the verse, or it guesses who «él» is; then the last sentence has to say
+  «no el versículo» and repeat the form of a line, or it explains the verse, or forgets the phrases. Short names of Bibles that it takes for
+  something else («VM» was «la versión de la máquina») go with their meaning, and only those: told LXX and RVR, which it knows, it explained worse.
+- **Lists are not asked about:** a part that is only references («Número de veces que aparece…» and three pages of them) got nonsense or nothing
+  (`TextPart.isList`). Beside other parts it is left out; alone, there is no «Explicar».
+  The same goes for a concordance (a verse's reference, a few words of it, a Strong number, and so
+  on): it gave fifteen lines that said little, and the first one the wrong way round. It is known by
+  a reference every 38 to 66 letters and a number for two of three of them, never first. Of 10,553
+  texts of a full library that is true of 67, all of one concordance (of 78 texts in its two copies).
+- **A word of the original may be the whole phrase:** of a short definition it often quotes just «סָגַר», which has three letters. So short Greek and
+  Hebrew words count when they stand by themselves; of Spanish ones at least four letters are needed.
+- **To see how it does on real books:** `ExplainProbeTests` (local only, with `ESPADA_PROBE_DIR` and `ESPADA_EXPLAIN_OUT`) writes down what the app
+  would ask about entries picked at random; then ask the model on the Mac and read the answers beside the texts. Change the rules, the question or
+  the reader only with such a sample: every «small» change moved something else.
+- **Greedy** (`top_k` 1): the same text gets the same words, so an explanation is kept (`explicaciones.json`, the 500 newest, keyed with
+  the rules and the question) and there is no «try again» for one that says nothing sure. The folder stays out of the backup: it is the text of
+  the reader's books, said otherwise.
+- **`EspadaGemma/`** is a local package around Google's LiteRT-LM 0.21.0, as they build it: a `binaryTarget` with its checksum (their own Swift
+  package brings a repository of 528 MB). `GemmaEngine` is an actor on a queue of its own: the library wants its calls one after another, and some
+  take seconds. A conversation is new each time, and freed only after its last piece. It is a dynamic framework of 51 MB.
+- **The file** (3.49 GB, from a fixed revision, checked by SHA-256) comes through the voice's `VoiceFiles`/`VoiceDownload`. Not an earlier revision:
+  there «Juan 3:16» could come out as «Juan 33:16» on an iPhone. Its first opening writes 2.26 GB more beside it (`preparado`: the weights as
+  this GPU wants them), out of the backup. That folder can always be made again, and is: when a file `preparando` was left in it (the app was
+  closed in the middle), and once per run if the model does not open, or if nothing it writes stands in the book and nothing ever did
+  (`probado` is written after the first good explanation: later an empty answer is the text's doing, not the files'). The screen stays awake
+  while it writes, as iOS would stop the work with the screen dark. Without the model the folder is removed at the next start.
+- **Memory:** about 1.1 GB while open, 1.3 GB the first time. It opens for the first explanation, does one at a time, and is let go a minute after the
+  last. It never stands beside Rodrigo (1.7 GB): whoever comes second waits, and the card goes on by itself when he is done
+  (`VoiceReader.takesMemory`; Rodrigo's own opening awaits `Explainer.makeRoom`, which returns when the memory is back). `GemmaRoom` asks iOS
+  what is left before opening: an app that takes more is closed without a word. What stays after closing is in the log («cerrado»): on a Mac some
+  600 MB, all of it free but kept by the allocator, and no more after twenty times. Only a phone can say how much iOS leaves there.
+- **Addresses:** the files are read where they lie, 5.8 GB of them. Without `extended-virtual-addressing` and `increased-memory-limit` an iPhone
+  refuses that in two launches of three (LiteRT-LM issue 2645). They need a profile of the app's own bundle ID:
+  `BIG_MODEL=1 ./build-visuals.sh` has Xcode register it. Without them the card says that iOS does not give it the room.
+- **Never in the background:** iOS stops all GPU work there, and what the library writes from then on is nonsense (issue 3087). So it stops at
+  `willResignActive`, is closed in the background, and what was broken off is asked for again on coming back (`Explainer.visit`).
+- **Long texts** are cut in parts of at most 3 000 characters, each section by itself (`TextPart`), with ‹ 2 de 5 ›. The longest article is 205 parts.
+  (Counted in unicode scalars: the points of Hebrew take tokens of their own, and a full part of them went over the 4 096 there are.)
+- **In a `List`** a row's card is offered less height than it needs: without `fixedSize` each line got the 44 points of a one-row line and lay on
+  the next. `ExplanationCardTests` measures it; pictures showed it, the first test did not.
+- **Big letters:** from 24 points on, a word of 12 letters or more may break between two syllables, with a hyphen (`withSyllables`): in the narrow
+  column beside the list «principalmente» was wider than its line and broke after the t.
+- **What it leaves on the device:** how long each took and what went wrong, never a word of a text (`Gemma/registro.txt`). A line «empieza» without
+  its «termina» is where iOS closed the app.
+- **How good:** 90 random entries of 12 books (2026-12-24): 314 of 324 lines kept, none without an explanation, some 3 lines in 100 wrong.
+- **Speed:** on an M5 Pro 1.5 to 2 s for the middle one, 5 to 8 s for the longest, 0.6 s to the first word. In the simulator there is no GPU for
+  it: 10 to 40 s. Guessed for an iPhone 18 Pro or a Duo: 4 to 6 s.
+- **The library is silent:** no address of a server in it, and with the network refused to the process the 28 answers are the same.
+- Tests: `ExplainerTests` and `ExplanationCardTests` (a stand-in writes in the model's place), and the package's own, where
+  `TEST_RUNNER_GEMMA_MODEL=<file>` and `TEST_RUNNER_GEMMA_CACHE=<folder>` run the model itself.
+- **Before TestFlight:** the framework brings no privacy manifest; the app's own has to name what it uses.
+
 ## Suggested next steps (optional — user deferred some)
 
 - [ ] Commit + push pastel highlights if still dirty:  

@@ -158,6 +158,18 @@ final class VoiceReaderTests: XCTestCase {
         XCTAssertNil(voice.engine(for: .hebrew))
     }
 
+    /// «Explicar» holds a gigabyte: it is asked to give that back before he takes his own.
+    func test_rodrigo_isGivenRoomFirst() async {
+        // (No files: he is ready, and cannot be opened.)
+        let voice = VoiceReader(defaults: defaults, files: VoiceFiles(folder: .temporaryDirectory.appending(path: suite), files: [])) { FakeOutput() }
+        let asked = expectation(description: "asked for room")
+        asked.assertForOverFulfill = false
+        voice.makeRoom = { asked.fulfill() }
+        voice.listen(genesis(), bible: "RV", from: 1)
+        await fulfillment(of: [asked], timeout: 5)
+        await until("said") { voice.problem != nil }
+    }
+
     func test_failureOpensThePanelWithItsReason() async {
         let voice = make(FakeOutput(), FakeVoice(fails: true))
         voice.listen(genesis(), bible: nil, from: 1)

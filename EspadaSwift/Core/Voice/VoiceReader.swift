@@ -127,6 +127,9 @@ final class VoiceReader {
     /// on, and leaves the page alone.
     @ObservationIgnored private var marked: Int?
     @ObservationIgnored private var hasRemote = false
+    @ObservationIgnored private var isOffline = false
+    /// Awaited before Rodrigo is opened.
+    @ObservationIgnored var makeRoom: @Sendable () async -> Void = {}
 
     init(
         defaults: UserDefaults = .standard,
@@ -154,6 +157,8 @@ final class VoiceReader {
 
     var state: ReadAloud.State { reader?.state ?? .idle }
     var isReading: Bool { state != .idle && place != nil }
+    /// Rodrigo reads: he takes 1.7 GB of what iOS lets the app have.
+    var takesMemory: Bool { state != .idle && isOffline }
     func isSaying(_ word: String) -> Bool { state != .idle && self.word == word }
     var problem: String? { reader?.problem ?? missing }
     var downloadBytes: Int64 { files.totalBytes }
@@ -232,8 +237,9 @@ final class VoiceReader {
             return nil
         }
         missing = nil
+        isOffline = engine == .rodrigo
         switch engine {
-        case .rodrigo: return OfflineVoice(folder: files.folder)
+        case .rodrigo: return OfflineVoice(folder: files.folder, makeRoom: makeRoom)
         case .elevenLabs: return VoiceService.elevenLabs.key.map { ElevenLabsVoice(key: $0, cache: cache) }
         case .gemini: return VoiceService.gemini.key.map { GeminiVoice(key: $0, model: geminiModel, cache: cache) }
         }

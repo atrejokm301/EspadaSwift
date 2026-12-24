@@ -5,9 +5,14 @@ import os
 /// some 1.7 GB while it reads.
 public actor OfflineVoice: SpeechMaker {
     private let folder: URL
+    private let makeRoom: @Sendable () async -> Void
     private var engine: ZonosEngine?
 
-    public init(folder: URL) { self.folder = folder }
+    /// `makeRoom`: whatever else holds the app's memory gives it back, before this voice is opened.
+    public init(folder: URL, makeRoom: @escaping @Sendable () async -> Void = {}) {
+        self.folder = folder
+        self.makeRoom = makeRoom
+    }
 
     public func speech(for text: String, language: SpokenLanguage) async throws -> SpeechClip {
         try await speech(for: text, language: language) { _ in }
@@ -20,6 +25,10 @@ public actor OfflineVoice: SpeechMaker {
     }
 
     private func opened() async throws -> ZonosEngine {
+        if engine == nil {
+            await makeRoom()
+            try Task.checkCancellation()
+        }
         // Stopped and started again at once, the voice before this one may still hold its memory.
         for _ in 0..<15 where engine == nil && !Self.hasRoom { try await Task.sleep(for: .milliseconds(200)) }
         if let engine { return engine }

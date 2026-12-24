@@ -66,6 +66,9 @@ final class LongEntry: @unchecked Sendable {
         }
     }
 
+    /// Every piece, read by itself and not kept: not for the main thread.
+    func all() -> [Piece] { Self.read(cuts, from: 0, rules: rules, id: 0, count: .max).pieces }
+
     private static func read(
         _ cuts: [EntryCut.Piece], from first: Int, rules: SectionTitleRules?, id: Int, count: Int
     ) -> (pieces: [Piece], next: Int) {

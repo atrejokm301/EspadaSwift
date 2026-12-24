@@ -8,6 +8,7 @@ struct EspadaApp: App {
     @State private var themes = ThemeManager()
     @State private var chrome = ChromeScrollController()
     @State private var voice = VoiceReader()
+    @State private var explainer = Explainer()
     /// Cold start only: parchment splash until first chapter is ready.
     @State private var showColdSplash = true
 
@@ -24,6 +25,7 @@ struct EspadaApp: App {
                     .environment(themes)
                     .environment(chrome)
                     .environment(voice)
+                    .environment(explainer)
                     .preferredColorScheme(themes.theme.preferredColorScheme)
                     .tint(themes.theme.accentInk)
 
@@ -35,7 +37,12 @@ struct EspadaApp: App {
             }
             // iPhone Duo inner display / iPad: tells popovers and sheets they're in a wide window.
             .espadaWideWindowFlag()
-            .onAppear { themes.applySystemChrome() }
+            .onAppear {
+                themes.applySystemChrome()
+                explainer.voiceIsInTheWay = { voice.takesMemory }
+                explainer.stopVoice = { voice.stop() }
+                voice.makeRoom = { await explainer.makeRoom() }
+            }
             .onChange(of: themes.theme) { _, _ in
                 themes.applySystemChrome()
             }
@@ -81,6 +88,7 @@ struct EspadaApp: App {
                 await Task.yield()
                 await session.keepHighlightCopies(in: HighlightCopies())
                 voice.goOnWithDownload()
+                explainer.goOnWithDownload()
                 await store.ensurePreferredSpanishBibles()
                 // Family build: «Hijo» (G3588 G5207) needs this index to open υἱός rather than
                 // the article, so have it ready before the first word tap on a new phone.
@@ -94,8 +102,12 @@ struct EspadaApp: App {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 store.handleMemoryPressure()
-                session.handleMemoryPressure()
+                // The model first: the rest is what stands on the screen, the text it explains too.
+                if !explainer.closeSoon() { session.handleMemoryPressure() }
             }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in explainer.pause() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in explainer.leave() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in explainer.comeBack() }
         }
     }
 }

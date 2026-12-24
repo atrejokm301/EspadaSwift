@@ -1,3 +1,4 @@
+import EspadaGemma
 import SwiftUI
 
 /// Popup shown when the user taps a Strong number or Bible reference
@@ -224,6 +225,7 @@ enum StudyPeek: Identifiable, Hashable {
 struct LinkableStudyText: View {
     @Environment(ThemeManager.self) private var themes
     @Environment(ModuleStore.self) private var store
+    @Environment(\.litPhrase) private var litPhrase
     let plain: String
     var onLink: (StudyLink) -> Void
 
@@ -244,7 +246,7 @@ struct LinkableStudyText: View {
     }
 
     private var displayAttributed: AttributedString {
-        let linked = StudyLinkParser.attributed(
+        var linked = StudyLinkParser.attributed(
             plain,
             bodyColor: themes.theme.primaryText,
             linkColor: themes.theme.accentInk,
@@ -254,9 +256,16 @@ struct LinkableStudyText: View {
         )
         // References are rewritten in the app's language, so the fonts are laid over the
         // text actually shown, not the module's original.
+        let shown = String(linked.characters)
+        if let litPhrase {
+            for range in PhraseFinder(shown).ranges(of: litPhrase) {
+                guard let range = Range(NSRange(range, in: shown), in: linked) else { continue }
+                linked[range].backgroundColor = themes.theme.litFill
+            }
+        }
         return ScriptText.applyScriptFonts(
             to: linked,
-            source: String(linked.characters),
+            source: shown,
             size: themes.bodyFontSize,
             latinFamily: themes.readingFontFamily
         )

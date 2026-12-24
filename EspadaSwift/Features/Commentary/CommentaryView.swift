@@ -100,6 +100,14 @@ struct CommentaryView: View {
         .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
     }
 
+    private func explainID(of entry: StudyEntry) -> String {
+        "\(session.activeCommentaryPath ?? "")|\(session.book).\(session.chapter)|\(entry.id)"
+    }
+
+    private func explainable(_ entry: StudyEntry) -> ExplainableText {
+        ExplainableText(entry, book: store.title(of: session.activeCommentaryPath, or: "Comentario"), in: session)
+    }
+
     /// What a note is about, in words: «Versículo 1», «Versículos 1–4», «Capítulo 8», «Libro».
     static func heading(for entry: StudyEntry) -> String {
         let label = entry.label
@@ -140,18 +148,24 @@ struct CommentaryView: View {
                 }
                 ForEach(session.commentaryEntries) { entry in
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(Self.heading(for: entry))
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(themes.theme.secondaryText)
-                            .accessibilityAddTraits(.isHeader)
+                        ExplainHeading(id: explainID(of: entry), name: Self.heading(for: entry), isBare: entry.isBare, text: { explainable(entry) }) {
+                            Text(Self.heading(for: entry))
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(themes.theme.secondaryText)
+                                .accessibilityAddTraits(.isHeader)
+                        }
                         // Tappable Strong numbers + Bible refs inside commentary; a combined
                         // commentary's note is drawn one author at a time, under their title.
-                        if entry.long == nil { StudySectionsText(plain: entry.plain, sections: entry.sections) }
+                        if entry.long == nil {
+                            StudySectionsText(plain: entry.plain, sections: entry.sections)
+                                .litByExplanation(explainID(of: entry))
+                        }
                     }
                     // A card with room inside, as in Léxicos and Diccionarios.
                     .espadaStudyCardRow(entry.long == nil ? .whole : .top)
                     if let long = entry.long {
                         LongEntryRows(entry: long) { session.openStudyLink($0) }
+                            .litByExplanation(explainID(of: entry))
                     }
                 }
             }

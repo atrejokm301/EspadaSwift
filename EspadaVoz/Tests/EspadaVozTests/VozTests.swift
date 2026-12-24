@@ -689,6 +689,20 @@ final class ZonosTests: XCTestCase {
         XCTAssertLessThan(heard, 6)
     }
 
+    /// What else holds the app's memory gives it back first; stopped meanwhile, it is not opened.
+    func testItIsOpenedOnceThereIsRoom() async throws {
+        let none = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), order = Order()
+        let voice = OfflineVoice(folder: none) { try? await Task.sleep(for: .milliseconds(50)); await order.add("room") }
+        do { _ = try await voice.speech(for: "Jesús lloró.", language: .spanish); XCTFail("read") } catch { await order.add("opened") }
+        let first = await order.all
+        XCTAssertEqual(first, ["room", "opened"])
+
+        let reading = Task { try await voice.speech(for: "Jesús lloró.", language: .spanish) }
+        reading.cancel()
+        do { _ = try await reading.value; XCTFail("read") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+    }
+    private actor Order { var all: [String] = []; func add(_ what: String) { all.append(what) } }
+
     func testDamagedFilesAreTold() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         for file in VoiceFiles.zonos {

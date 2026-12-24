@@ -50,6 +50,9 @@ packages:
   # The voice that reads aloud. Its runtime comes with EspadaVoz/fetch-runtime.sh (build-release.sh runs it).
   EspadaVoz:
     path: EspadaVoz
+  # The model that explains the study texts. Its runtime is Google's, as they build it.
+  EspadaGemma:
+    path: EspadaGemma
 
 targets:
   EspadaSwift:
@@ -94,6 +97,8 @@ targets:
         INFOPLIST_KEY_UISupportsDocumentBrowser: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
+        # None, but for the beta: build-visuals.sh names a file.
+        CODE_SIGN_ENTITLEMENTS: $(ESPADA_ENTITLEMENTS)
         SWIFT_EMIT_LOC_STRINGS: YES
         ENABLE_PREVIEWS: YES
       configs:
@@ -139,6 +144,8 @@ targets:
         product: GRDB
       - package: EspadaVoz
         product: EspadaVoz
+      - package: EspadaGemma
+        product: EspadaGemma
     scheme:
       testTargets:
         - EspadaSwiftTests

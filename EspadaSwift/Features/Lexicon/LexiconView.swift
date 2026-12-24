@@ -360,12 +360,36 @@ struct LexiconView: View {
                 StrongRenderingsRow(code: code, currentLexiconPath: session.activeLexiconPath)
             }
             Divider().overlay(themes.theme.hairline)
-            if entry.long != nil {
-                EmptyView() // in rows of its own, below
-            } else if entry.sections.isEmpty {
-                LinkableStudyText(plain: entry.plain) { link in
-                    session.openStudyLink(link)
-                }
+            definitionHeading(entry)
+            if entry.long == nil { definition(entry) }
+        }
+        .espadaStudyCardRow(entry.long == nil ? .whole : .top)
+        if let long = entry.long {
+            LongEntryRows(entry: long) { session.openStudyLink($0) }
+                .litByExplanation(explainID(of: entry))
+        }
+    }
+
+    /// «DEFINICIÓN», with «Explicar» beside it.
+    private func definitionHeading(_ entry: DictEntry) -> some View {
+        ExplainHeading(id: explainID(of: entry), name: "definición", isBare: entry.isBare, text: {
+            ExplainableText(entry, sections: entry.sections, book: store.title(of: session.activeLexiconPath, or: "Léxico"))
+        }) {
+            Text("DEFINICIÓN")
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(themes.theme.secondaryText)
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private func explainID(of entry: DictEntry) -> String { entry.explainID(in: session.activeLexiconPath) }
+
+    /// What the lexicon says. Compiled modules (Multiléxico) bundle several dictionaries in one
+    /// entry: each publisher by itself instead of one wall.
+    private func definition(_ entry: DictEntry) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if entry.sections.isEmpty {
+                LinkableStudyText(plain: entry.plain) { session.openStudyLink($0) }
             } else {
                 ForEach(Array(entry.sections.enumerated()), id: \.offset) { _, section in
                     VStack(alignment: .leading, spacing: 8) {
@@ -377,19 +401,14 @@ struct LexiconView: View {
                                 .accessibilityAddTraits(.isHeader)
                         }
                         if !section.plain.isEmpty {
-                            LinkableStudyText(plain: section.plain) { link in
-                                session.openStudyLink(link)
-                            }
+                            LinkableStudyText(plain: section.plain) { session.openStudyLink($0) }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
-        .espadaStudyCardRow(entry.long == nil ? .whole : .top)
-        if let long = entry.long {
-            LongEntryRows(entry: long) { session.openStudyLink($0) }
-        }
+        .litByExplanation(explainID(of: entry))
     }
 
     @ViewBuilder
@@ -418,10 +437,11 @@ struct LexiconView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     spanishWordCard(ctx: session.lexiconStudyContext, topic: entry.topic)
                     Divider().overlay(themes.theme.hairline)
-                    if !long.hasTitles { definitionLabel }
+                    definitionHeading(entry)
                 }
                 .espadaStudyCardRow(.top)
                 LongEntryRows(entry: long) { session.openStudyLink($0) }
+                    .litByExplanation(explainID(of: entry))
             }
             .listStyle(.plain)
             .environment(\.defaultMinListRowHeight, 1)
@@ -438,35 +458,8 @@ struct LexiconView: View {
                     spanishWordCard(ctx: ctx, topic: entry.topic)
 
                     Divider().overlay(themes.theme.hairline)
-
-                    if entry.sections.isEmpty {
-                        // Definition from the lexicon module
-                        definitionLabel
-
-                        LinkableStudyText(plain: entry.plain) { link in
-                            session.openStudyLink(link)
-                        }
-                    } else {
-                        // Compiled modules (Multiléxico) bundle several dictionaries in
-                        // one entry — keep each publisher separate instead of one wall.
-                        ForEach(Array(entry.sections.enumerated()), id: \.offset) { _, section in
-                            VStack(alignment: .leading, spacing: 8) {
-                                // The text before the first title has none.
-                                if !section.title.isEmpty {
-                                    Text(section.title.uppercased())
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(themes.theme.accentInk)
-                                        .accessibilityAddTraits(.isHeader)
-                                }
-                                if !section.plain.isEmpty {
-                                    LinkableStudyText(plain: section.plain) { link in
-                                        session.openStudyLink(link)
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
+                    definitionHeading(entry)
+                    definition(entry)
                 }
                 .espadaStudyCard()
                 .padding(.horizontal, 12)
@@ -482,12 +475,6 @@ struct LexiconView: View {
                     ?? "Toque una palabra en RV1960. Espada la convierte al número Strong (H… en AT, G… en NT), lo pone en la búsqueda y abre esa entrada — no busca el español."
             )
         }
-    }
-
-    private var definitionLabel: some View {
-        Text("DEFINICIÓN")
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(themes.theme.secondaryText)
     }
 
     /// Publisher-marked RV1960 glosses of the article in use, straight from its gloss run.
