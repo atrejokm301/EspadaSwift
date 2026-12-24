@@ -55,6 +55,42 @@ final class EspadaControlsTests: XCTestCase {
         XCTAssertEqual(height(ofColumns: sizes, in: 300), 120, "one under the other: both, and the gap")
     }
 
+    /// A phrase wraps at its spaces: it asks for its longest word, and not to stand on one line.
+    @MainActor func test_columns_ofAPhrase_standSideBySide_whileItsLongestWordFits() throws {
+        XCTAssertNil(ColumnsOrStack.ideal(ofPhrase: "apagado", size: 28), "one word stays on its line")
+        let word = try XCTUnwrap(ColumnsOrStack.ideal(ofPhrase: "no apagado", size: 28))
+        XCTAssertEqual(ColumnsOrStack.ideal(ofPhrase: "que no puede ser apagado", size: 28), word)
+        func headline(_ text: String) -> some View {
+            Text(text).font(.system(size: 28, weight: .bold, design: .serif))
+        }
+        let drawn = size(headline("apagado"), at: .large).width
+        XCTAssertGreaterThanOrEqual(word, drawn, "a word that is drawn wider than its column would break")
+        XCTAssertLessThan(word, drawn + 4)
+        let phrase = headline("que no puede ser apagado").frame(idealWidth: word, maxWidth: .infinity, alignment: .leading)
+        let card = ColumnsOrStack(spacing: 12) { Color.red.frame(width: 100, height: 40); phrase }
+        func height(in width: CGFloat) -> CGFloat {
+            UIHostingController(rootView: card.frame(width: width)).sizeThatFits(in: CGSize(width: width, height: 4000)).height
+        }
+        let lines = size(headline("que no puede ser apagado").frame(width: 160), at: .large).height
+        XCTAssertEqual(height(in: 332), max(40, lines), accuracy: 1, "side by side: 160 each, over several lines")
+    }
+
+    /// The Strong number and its verses, on the closed phone at the larger text sizes: «G / 44 / 4».
+    @MainActor func test_twoEnds_shareALine_orStandOneUnderTheOther() {
+        func row(_ size: CGFloat) -> some View {
+            EndsOrStack(spacing: 14, stackedSpacing: 8) {
+                Text("G1537").font(.system(size: size + 4, weight: .semibold))
+                Text("760 versículos").font(.system(size: size - 5)).lineLimit(1).fixedSize()
+            }
+        }
+        func height(_ size: CGFloat) -> CGFloat {
+            UIHostingController(rootView: row(size).frame(width: 296)).sizeThatFits(in: CGSize(width: 296, height: 4000)).height
+        }
+        func alone(_ text: String, _ size: CGFloat) -> CGFloat { self.size(Text(text).font(.system(size: size)), at: .large).height }
+        XCTAssertEqual(height(20), alone("G1537", 24), accuracy: 2, "one line")
+        XCTAssertEqual(height(40), alone("G1537", 44) + 8 + alone("760 versículos", 35), accuracy: 2, "two, and the number whole on its own")
+    }
+
     // MARK: Large text
 
     /// The room a view asks for at a text size.

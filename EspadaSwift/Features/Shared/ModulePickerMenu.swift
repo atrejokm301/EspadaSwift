@@ -51,8 +51,7 @@ struct ModulePickerMenu: View {
 
     var body: some View {
         Button {
-            didPick = false
-            pendingPath = nil
+            // (What was chosen a moment ago waits until the list is gone: `applyPick`.)
             if opensBeside { showBeside = true } else { showPicker = true }
         } label: {
             if compact {
@@ -66,7 +65,7 @@ struct ModulePickerMenu: View {
         .accessibilityShowsLargeContentViewer { Label(selectedLabel, systemImage: "books.vertical") }
         // On the iPhone Duo's inner display the list opens beside its button, as the book, the
         // recent verses and the appearance do; elsewhere it is the sheet it was.
-        .popover(isPresented: $showBeside, arrowEdge: arrowEdge) {
+        .steadyPopover(isPresented: $showBeside, arrowEdge: arrowEdge) {
             versionList { showBeside = false }
                 .espadaPassagePopoverFrame(
                     wide: opensBeside,

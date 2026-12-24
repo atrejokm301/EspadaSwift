@@ -77,7 +77,7 @@ struct PassageControl: View {
         .zIndex(part == .chapter ? 1 : 0)
         .accessibilityLabel(says)
         .accessibilityShowsLargeContentViewer { Text(label) }
-        .popover(isPresented: isOpen(part), arrowEdge: axis == .vertical ? .leading : .top) {
+        .steadyPopover(isPresented: isOpen(part), arrowEdge: axis == .vertical ? .leading : .top) {
             panel(part).presentationCompactAdaptation(.sheet)
         }
     }

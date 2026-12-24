@@ -578,6 +578,35 @@ final class StudyTabsLayoutTests: XCTestCase {
         }
     }
 
+    /// Whatever stands over the search, «Buscar» keeps its size. Under a line of two rows it shrank to
+    /// the least it may: rounding left it a hair less height than it asked for.
+    func test_underALineOfTwoRows_theSearchKeepsItsSize() throws {
+        let room = try XCTUnwrap(Self.rooms.first { $0.name == "phone" })
+        var sizes: [CGSize] = [], heights: [CGFloat] = []
+        for text in ["Juan 3:1", "Juan 3:1 · «un hombre» → G444 ἄνθρωπος (ándsropos) · «no puede ser apagado»"] {
+            let header = StudyHeader(layout: .twoRows, title: "Léxicos") {
+                ContextBanner(text: text, strip: false) {}
+            } pill: {
+                Text("Multiléxico").padding(6)
+            } accessory: {
+                EmptyView()
+            } tools: {
+                TextField("Número Strong", text: .constant("G444")).espadaSearchFieldCapsule()
+                Button("Buscar") {}.buttonStyle(.espadaSolidSmall)
+            }
+            let hosted = try host(
+                List { Text(text) }.safeAreaInset(edge: .top, spacing: 0) { header },
+                room: room, theme: .mutedLila, session: StudySession(), store: ModuleStore()
+            )
+            defer { close(hosted.window) }
+            sizes.append(frame(of: try XCTUnwrap(element(labelled: "Buscar", in: hosted.window)), in: hosted.window).size)
+            heights.append(frame(of: try XCTUnwrap(element(labelled: text, in: hosted.window)), in: hosted.window).height)
+        }
+        XCTAssertGreaterThan(heights[1], heights[0] + 10, "the second one takes two rows")
+        XCTAssertEqual(sizes[1].width, sizes[0].width, accuracy: 0.5)
+        XCTAssertEqual(sizes[1].height, sizes[0].height, accuracy: 0.5)
+    }
+
     /// Which header each window gets (`StudyHeaderLayout`).
     func test_layoutRule() {
         func layout(
@@ -724,6 +753,112 @@ final class StudyTabsLayoutTests: XCTestCase {
             let anchor = try XCTUnwrap(panel.popoverPresentationController)
             let points = try XCTUnwrap(anchor.sourceView).convert(anchor.sourceRect, to: hosted.window)
             XCTAssertTrue(points.insetBy(dx: -8, dy: -8).contains(CGPoint(x: place.midX, y: place.midY)), "\(room.name): at its button, \(points) and \(place)")
+        }
+    }
+
+    // MARK: Entries too long for one row
+
+    func test_aLongEntry_isOneCard_readToItsEnd() throws {
+        // 1 500 verses in some forty rows. The card they stand in must not show where one ends.
+        let raw = LongEntryTests.concordance(verses: 1_500)
+        for room in Self.rooms where ["full", "phone"].contains(room.name) {
+            // The same rows in the three: one of them is enough on the phone.
+            for tab in room.name == "full" ? [StudyTab.dictionary, .commentary, .lexicon] : [.dictionary] {
+                let what = "\(tab), \(room.name)"
+                let theme = room.name == "full" ? AppTheme.mutedLila : .trueDark
+                let entry = LongEntry(raw, rules: nil)
+                let hosted = try hostLong(entry, in: tab, room: room, theme: theme)
+                defer { close(hosted.window) }
+                let window = hosted.window
+                let list = try XCTUnwrap(articleList(in: window, room: room, columns: tab == .dictionary), what)
+                let inside = Int(tab == .dictionary ? paneLeading(room: room, window: window) : leadingInset(window)) + 12 + 6
+                try saveSnapshot(window, named: "long-\(tab)-\(room.name)-top")
+                let first = entry.pieces.count
+
+                // On the way: the card's own colour all the way down, at three pixels a point.
+                for stop in 1...3 {
+                    scroll(list, by: 1_100)
+                    let seen = try pixels(window, scale: 3)
+                    let top = Int((Self.headerBottom(of: list, in: window) + 4) * 3)
+                    let column = (top..<seen.height).map { seen.rgb(x: inside * 3, y: $0) }
+                    let other = column.firstIndex { !Pixels.close($0, column[0], tolerance: 1) }
+                    XCTAssertNil(other, "\(what), stop \(stop): a line across the card at \((other ?? 0) / 3) pt, \(other.map { column[$0] } ?? []) in \(column[0])")
+                    if stop == 2 { try saveSnapshot(window, named: "long-\(tab)-\(room.name)-middle") }
+                }
+                XCTAssertGreaterThan(entry.pieces.count, first, "\(what): read on while it was scrolled")
+                XCTAssertLessThan(list.visibleCells.count, 8, "\(what): only what is on the screen")
+
+                scrollToTheEnd(list) { entry.isWhole }
+                try saveSnapshot(window, named: "long-\(tab)-\(room.name)-end")
+                XCTAssertTrue(entry.isWhole, what)
+                XCTAssertNotNil(element(where: { $0.contains("la línea número 1499 de la prueba") }, in: window), "\(what): its last verse")
+                XCTAssertFalse(list.visibleCells.flatMap(Self.accessibilityNodes).contains { $0.accessibilityLabel == "Leyendo el resto" }, "\(what): nothing more to come")
+            }
+        }
+    }
+
+    /// One entry of a study tab, as its module gives it.
+    private func hostLong(_ long: LongEntry, in tab: StudyTab, room: Room, theme: AppTheme) throws -> Hosted {
+        switch tab {
+        case .commentary:
+            let hosted = try hostCommentary(room: room, theme: theme)
+            hosted.session.commentaryEntries = [StudyEntry(scope: "verse", label: "v.1", plain: long.beginning, html: "", long: long)]
+            spin(seconds: 1)
+            return hosted
+        case .dictionary:
+            let hosted = try hostDictionary(room: room, theme: theme)
+            hosted.session.dictionaryResults = [DictEntry(topic: "PRUEBA", plain: long.beginning, html: "", long: long)]
+            spin(seconds: 1)
+            return hosted
+        case .lexicon:
+            let store = ModuleStore(), session = StudySession()
+            session.store = store
+            session.selectedWord = "prueba"
+            session.strongCode = "H430"
+            let hosted = try host(LexiconView(), room: room, theme: theme, session: session, store: store)
+            session.lexiconEntry = DictEntry(topic: "H430", plain: long.beginning, html: "", long: long)
+            spin(seconds: 1)
+            return hosted
+        }
+    }
+
+    /// To the last row, however many come on the way.
+    private func scrollToTheEnd(_ list: UIScrollView, step: CGFloat = .infinity, isWhole: () -> Bool) {
+        let end = Date().addingTimeInterval(20)
+        var still = 0
+        while Date() < end, still < 3 {
+            let before = list.contentOffset.y
+            let bottom = max(0, list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height)
+            list.setContentOffset(CGPoint(x: 0, y: min(bottom, before + step)), animated: false)
+            spin(seconds: 0.05)
+            still = isWhole() && abs(list.contentOffset.y - before) < 1 ? still + 1 : 0
+        }
+        spin(seconds: 0.4)
+    }
+
+    func test_aLongDefinition_inItsPanel_isReadToItsEnd() throws {
+        // What a Strong number opens over the text: a scroll view, not a list.
+        let path = tempDir.appendingPathComponent("largo.lexi").path
+        try DatabaseQueue(path: path).write { db in
+            try db.execute(sql: "CREATE TABLE Lexicon (Topic TEXT, Definition TEXT)")
+            try db.execute(sql: "INSERT INTO Lexicon VALUES ('H430', ?)", arguments: [LongEntryTests.concordance(verses: 1_500)])
+        }
+        // As a thumb does it, and all at once.
+        for step in [CGFloat(400), .infinity] {
+            let store = ModuleStore(), session = StudySession()
+            session.store = store
+            session.activeLexiconPath = path
+            let room = try XCTUnwrap(Self.rooms.first { $0.name == "phone" })
+            let panel = NavigationStack { StudyPeekView(peek: .strong("H430"), onLink: { _ in }, onLeave: {}) }
+            let hosted = try host(panel, room: room, theme: .mutedLila, session: session, store: store)
+            defer { close(hosted.window) }
+            spin(seconds: 8) { element(where: { $0.contains("la línea número 0 de la prueba") }, in: hosted.window) != nil }
+            spin(seconds: 0.6)
+            func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+            let scroller = try XCTUnwrap(all(hosted.window).compactMap { $0 as? UIScrollView }.max { $0.contentSize.height < $1.contentSize.height })
+            scrollToTheEnd(scroller, step: step) { self.element(labelled: "Leyendo el resto", in: hosted.window) == nil && scroller.contentOffset.y > 10_000 }
+            try saveSnapshot(hosted.window, named: "long-panel-end-\(step)")
+            XCTAssertNotNil(element(where: { $0.contains("la línea número 1499 de la prueba") }, in: hosted.window), "steps of \(step): its last verse, at \(scroller.contentOffset.y) of \(scroller.contentSize.height)")
         }
     }
 
@@ -968,7 +1103,7 @@ final class StudyTabsLayoutTests: XCTestCase {
     }
 
     /// Every accessibility element under the window, depth first.
-    private static func accessibilityNodes(in window: UIWindow) -> [NSObject] {
+    static func accessibilityNodes(in window: UIView) -> [NSObject] {
         var found: [NSObject] = []
         var seen = Set<ObjectIdentifier>()
         func visit(_ object: NSObject, depth: Int) {
@@ -995,7 +1130,7 @@ final class StudyTabsLayoutTests: XCTestCase {
     /// Lets SwiftUI build its accessibility tree in the test host, as VoiceOver and UI tests
     /// make it. Returns whether it was on before; nil when the switch is missing.
     @discardableResult
-    private static func setAccessibilityAutomation(_ on: Bool) -> Bool? {
+    static func setAccessibilityAutomation(_ on: Bool) -> Bool? {
         guard let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
               let setter = dlsym(handle, "_AXSSetAutomationEnabled") else { return nil }
         typealias Setter = @convention(c) (Int32) -> Void
@@ -1007,7 +1142,7 @@ final class StudyTabsLayoutTests: XCTestCase {
 
     // MARK: Pixels
 
-    /// The window drawn at one pixel per point, RGBA.
+    /// The window drawn at one pixel per point (or `scale` of them), RGBA.
     private struct Pixels {
         let width: Int
         let height: Int
@@ -1050,9 +1185,9 @@ final class StudyTabsLayoutTests: XCTestCase {
         }
     }
 
-    private func pixels(_ window: UIWindow) throws -> Pixels {
+    private func pixels(_ window: UIWindow, scale: CGFloat = 1) throws -> Pixels {
         let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
+        format.scale = scale
         let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
             _ = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }

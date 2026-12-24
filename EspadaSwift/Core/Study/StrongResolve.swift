@@ -18,6 +18,10 @@ struct ResolveStrongsResult: Codable, Equatable, Sendable {
     var interlinearPath: String
     var interlinearTitle: String
     var note: String
+    /// For a word without a number: what it is, and whose entry `hits` opens.
+    var link: WordLink?
+    /// It says nothing of the word.
+    var isEmpty: Bool { hits.isEmpty && link == nil }
 
     static func empty(word: String, note: String) -> ResolveStrongsResult {
         ResolveStrongsResult(
@@ -41,6 +45,21 @@ struct InterlinearToken: Equatable, Hashable, Sendable {
     /// pierda») and after it.
     var before: [String] = []
     var after: [String] = []
+    /// Of a word without a number: what the interlinear says of it.
+    var bare: Bare?
+    /// Which words of the original it is, as the interlinear counts them.
+    var places: [Int] = []
+    /// Those are several words, and not one with what is written on to it.
+    var isSeveral = false
+
+    enum Bare: Equatable, Hashable, Sendable {
+        /// The original has it: its letters and their grammar tags («בְּ», «PB»).
+        case written([String], tags: [String])
+        /// It is in the word of the original at this place («► 7», «◄ 7»).
+        case inside(Int)
+        /// The Spanish adds it («•»).
+        case added
+    }
 }
 
 // MARK: - Pure resolve pipeline
@@ -377,10 +396,14 @@ enum StrongResolve {
 
             let before = String(text[prevBluEnd..<fullRange.lowerBound])
             let grey = greyWords(in: before)
+            let ungreyed = withoutGrey(before), original = original(in: ungreyed)
             if !tokens.isEmpty { tokens[tokens.count - 1].after += grey.back }
             let strongs = collectStrongs(in: before)
             if strongs.isEmpty {
-                tokens.append(InterlinearToken(spanish: spanish, strongs: [], greek: "", translit: "", before: grey.on))
+                tokens.append(InterlinearToken(
+                    spanish: spanish, strongs: [], greek: "", translit: "", before: grey.on,
+                    bare: bare(ungreyed, original), places: original.places, isSeveral: original.isSeveral
+                ))
                 prevBluEnd = fullRange.upperBound
                 continue
             }
@@ -404,7 +427,9 @@ enum StrongResolve {
                 strongs: strongs,
                 greek: greek,
                 translit: translit,
-                before: grey.on
+                before: grey.on,
+                places: original.places,
+                isSeveral: original.isSeveral
             ))
             prevBluEnd = fullRange.upperBound
         }
@@ -430,15 +455,63 @@ enum StrongResolve {
         return out
     }
 
-    /// The very word that was tapped, the `index`-th of the verse's own `words`, as an interlinear
-    /// has it: the two are lined up word for word, so the third «de» is the third. Without a number
-    /// if it has none there; nil if it has no such word, and in a map that is no interlinear.
-    static func tapped(_ word: String, at index: Int, of words: [String], in tokens: [InterlinearToken]) -> InterlinearToken? {
-        guard words.indices.contains(index), tokens.contains(where: { !$0.greek.isEmpty }) else { return nil }
-        let there = tokens.flatMap { token in
-            VerseWordMap.words(in: (token.before + [token.spanish] + token.after).joined(separator: " ")).map { (text: $0.text, token: token) }
+    private static let pointer = try? NSRegularExpression(pattern: #"(?i)<(grk|heb)>\s*[►◄]\s*(\d*)\s*</\1>\s*(\d*)"#)
+    private static let written = try? NSRegularExpression(pattern: #"(?i)<(grk|heb)>([^<]*)</\1>\s*(\d*)"#)
+    /// («<sup> PB</sup>», or after its number: «<num>H853</num>:VqAsPM2, PA, RBSC1».)
+    private static let grammar = try? NSRegularExpression(pattern: #"(?i)(?:<sup>|</num>:)([^<]*)"#)
+
+    /// What stands before the Spanish of a word without a number: its Hebrew and grammar, the place
+    /// of the word it is in, or neither.
+    private static func bare(_ text: NSString, _ original: Original) -> InterlinearToken.Bare {
+        if let match = pointer?.firstMatch(in: text as String, range: NSRange(location: 0, length: text.length)),
+           let place = Int(text.substring(with: match.range(at: 2))) ?? Int(text.substring(with: match.range(at: 3))) {
+            return .inside(place)
         }
-        return WordHighlights.pairs(words, there.map(\.text))[index].map { named(word, there[$0].token) }
+        return original.scripts.isEmpty ? .added : .written(original.scripts, tags: original.tags)
+    }
+
+    /// The original's letters, the grammar tag of each, and which of its words they are, as the
+    /// interlinear counts them: after each in Hebrew («<heb>רֵאשִׁית</heb>2»), inside in Greek («τῷ21 πατρὶ22»).
+    private struct Original {
+        var scripts: [String] = [], tags: [String] = [], places: [Int] = []
+
+        /// Whether that is more than one word: «τοῦ7 Θεοῦ8», בְּנֵי נֹחַ; and not בְּרֵאשִׁית, a word and its prefix.
+        var isSeveral: Bool {
+            let words = scripts.enumerated().map { i, script -> Int in
+                if scripts.count == tags.count, HebrewParticle.isPiece(script, tag: tags[i]) { return 0 }
+                return script.split { $0.isWhitespace || $0 == "\u{05BE}" }.count
+            }
+            return words.reduce(0, +) > 1
+        }
+    }
+
+    private static func original(in text: NSString) -> Original {
+        let whole = NSRange(location: 0, length: text.length)
+        var out = Original()
+        for match in written?.matches(in: text as String, range: whole) ?? [] {
+            let word = text.substring(with: match.range(at: 2))
+            guard !word.contains(where: { "►◄".contains($0) }) else { continue }
+            out.places += (word + " " + text.substring(with: match.range(at: 3))).split { !$0.isASCII || !$0.isNumber }.compactMap { Int($0) }
+            let letters = word.trimmingCharacters(in: CharacterSet.whitespaces.union(.decimalDigits))
+            if letters.unicodeScalars.contains(where: { (0x0590...0x05FF).contains($0.value) || (0x0370...0x03FF).contains($0.value) || (0x1F00...0x1FFF).contains($0.value) }) {
+                out.scripts.append(letters)
+            }
+        }
+        out.tags = (grammar?.matches(in: text as String, range: whole) ?? []).flatMap {
+            text.substring(with: $0.range(at: 1)).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        }.filter { !$0.isEmpty }
+        return out
+    }
+
+    private static func withoutGrey(_ chunk: String) -> NSString {
+        guard chunk.contains("#C0C0C0"), let greyWord else { return chunk as NSString }
+        return greyWord.stringByReplacingMatches(in: chunk, range: NSRange(location: 0, length: (chunk as NSString).length), withTemplate: " ") as NSString
+    }
+
+    /// The very word that was tapped, as an interlinear has it where it is `lined` up. Without a
+    /// number if it has none there; nil if it has no such word.
+    static func tapped(_ word: String, at index: Int, _ lined: [Int: Lined], in tokens: [InterlinearToken]) -> InterlinearToken? {
+        lined[index].map { named(word, tokens[$0.token]) }
     }
 
     /// The word of the original that `word` is set in grey beside, for a word the interlinear does
@@ -569,7 +642,7 @@ enum StrongResolve {
         return out
     }
 
-    /// Last `<grk>` or `<heb>` in the chunk; strip trailing order digits (`χαίρετε1` → `χαίρετε`).
+    /// Last `<grk>` or `<heb>` in the chunk, without the order digits (`τὸν4 Ἀμιναδάβ5` → `τὸν Ἀμιναδάβ`).
     private static func lastOriginalScript(in before: String) -> String {
         guard let re = try? NSRegularExpression(
             pattern: #"(?is)<(?:grk|heb)(?:\s[^>]*)?>(.*?)</(?:grk|heb)>"#,
@@ -581,10 +654,7 @@ enum StrongResolve {
             guard let match, match.numberOfRanges > 1,
                   let r = Range(match.range(at: 1), in: before) else { return }
             var inner = cleanInline(String(before[r]))
-            // Strip trailing verse-order digits (e-Sword: χαίρετε1)
-            while let c = inner.last, c.isNumber {
-                inner.removeLast()
-            }
+            inner.removeAll(where: \.isNumber)
             last = inner.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return last
@@ -850,23 +920,9 @@ enum StrongResolve {
         let text = plain.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return [] }
 
-        var candidates: [String] = []
-
-        // 1) Text after the last colon (classic Strong layout before final period)
-        if let colon = text.range(of: ":", options: .backwards) {
-            var tail = String(text[colon.upperBound...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            // Drop trailing period / semicolons
-            while let last = tail.last, ".;".contains(last) {
-                tail.removeLast()
-            }
-            candidates.append(contentsOf: splitGlossList(tail))
-        }
-
-        // 2) Whole-text scan for short comma lists that look like Spanish headwords
-        if candidates.isEmpty {
-            candidates.append(contentsOf: splitGlossList(text))
-        }
+        // The list after the last colon (classic Strong layout). An entry without any colon is looked
+        // through as a whole, if it is short: in an article the pieces are only parts of sentences.
+        let candidates = text.contains(":") ? GlossList.closing(text) ?? [] : text.count <= 400 ? GlossList.pieces(text) : []
 
         var out: [String] = []
         var seen = Set<String>()
@@ -905,114 +961,57 @@ enum StrongResolve {
         let text = plain.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         // IMPORTANT: use normal (not raw) strings so \u{…} expands for NSRegularExpression.
-        // Hebrew (incl. presentation forms)
+        // Whichever comes first: a Greek entry can quote a Hebrew word further on. The Greek with the
+        // accents that are written apart (without them «βρώσιμος» was cut to «βρω»), and all of a
+        // compound that is printed in parts («ἀνα-λύω»).
         if let re = try? NSRegularExpression(
-            pattern: "[\u{0590}-\u{05FF}\u{FB1D}-\u{FB4F}]{2,}",
+            pattern: "[\u{0590}-\u{05FF}\u{FB1D}-\u{FB4F}]{2,}|[\u{0370}-\u{03FF}\u{1F00}-\u{1FFF}][\u{0300}-\u{036F}\u{0370}-\u{03FF}\u{1F00}-\u{1FFF}]+(?: ?- ?[\u{0300}-\u{036F}\u{0370}-\u{03FF}\u{1F00}-\u{1FFF}]+)*",
             options: []
         ) {
             let ns = NSRange(text.startIndex..., in: text)
             if let m = re.firstMatch(in: text, options: [], range: ns),
                let r = Range(m.range, in: text) {
-                return String(text[r])
-            }
-        }
-        // Greek (incl. extended)
-        if let re = try? NSRegularExpression(
-            pattern: "[\u{0370}-\u{03FF}\u{1F00}-\u{1FFF}]{2,}",
-            options: []
-        ) {
-            let ns = NSRange(text.startIndex..., in: text)
-            if let m = re.firstMatch(in: text, options: [], range: ns),
-               let r = Range(m.range, in: text) {
-                return String(text[r])
+                let word = text[r].replacingOccurrences(of: " ?- ?", with: "-", options: .regularExpression)
+                // A word has one accent: «ἀγενής -ές» is one and its other ending.
+                let accents = word.decomposedStringWithCanonicalMapping.unicodeScalars.count { ["\u{0300}", "\u{0301}", "\u{0342}"].contains($0) }
+                return accents > 1 ? String(word.prefix { $0 != "-" }) : word
             }
         }
         return nil
     }
 
-    /// Pronunciation for **any** lexicon module. Priority (most reliable first):
-    /// 1) Vine style: `leb ( לֵב , H3820 )`
-    /// 2) Strong style right after lemma: `לֵב leb forma de…`
-    /// 3) Parenthetical **immediately** after lemma: `ἀγαπάω (agapaō)`
-    /// Never picks Spanish glosses like `(figurativamente)` or labels like `transliteración`.
+    /// Pronunciation for **any** lexicon module, from its plain text: the Latin word beside the lemma,
+    /// as in `leb ( לֵב , H3820 )`, `לֵב leb forma de…` or `ἀγαπάω (agapaō)`. Only one that sounds like
+    /// it: many entries give none, and go on with «fut.», «LXX» or what the word means.
     static func extractTranslitFromLexiconPlain(_ plain: String) -> String? {
         let text = plain.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-
-        // 1) Vine / Ortiz style: pronunciation BEFORE the Hebrew/Greek in parentheses
-        //    leb ( לֵב , H3820 ), corazón
-        if let re = try? NSRegularExpression(
-            pattern: "(?i)\\b([A-Za-zÀ-ÖØ-öø-ÿĀ-žÂâÊêÎîÔôÛûÄäËëÏïÖöÜüŸÿʾʿ\\-']{2,24})\\s*\\(\\s*[\u{0590}-\u{05FF}\u{0370}-\u{03FF}\u{1F00}-\u{1FFF}\u{FB1D}-\u{FB4F}]",
-            options: []
-        ) {
-            let ns = NSRange(text.startIndex..., in: text)
-            if let m = re.firstMatch(in: text, options: [], range: ns),
-               m.numberOfRanges > 1,
-               let r = Range(m.range(at: 1), in: text) {
-                let tok = String(text[r])
-                if isPlausibleTranslitToken(tok) { return tok }
-            }
+        guard let lemma = firstScriptRunRange(in: text) else { return nil }
+        /// The Latin pieces, but for the book of a reference: a short one with a capital, before a number.
+        func latin(_ part: Substring) -> [String] {
+            part.split { !($0.isLetter && !isHebrewOrGreekScalar($0)) && !"-'’‘‛`@ʾʿʻ∙".contains($0) }.filter { piece in
+                piece.count > 3 || piece.first?.isUppercase == false
+                    || text[piece.endIndex...].first(where: { !" .".contains($0) })?.isNumber != true
+            }.map(String.init)
         }
+        func words(_ part: Substring) -> [String] { latin(part).filter { $0.count > 1 } }
 
-        // 2) After first Hebrew/Greek lemma run — scan forward a short window for a real translit.
-        //    Skip junk labels: LXX, MT, DSS, forma, etc. (Strong+ / BDB-Thayer style often has
-        //    `לֵב LXX …` or `לֵב (LXX …)` before or instead of putting `leb` first.)
-        guard let scriptRange = firstScriptRunRange(in: text) else { return nil }
-        let windowEnd = text.index(scriptRange.upperBound, offsetBy: 80, limitedBy: text.endIndex)
-            ?? text.endIndex
-        let window = String(text[scriptRange.upperBound..<windowEnd])
-
-        // 2a) Parenthetical right after lemma: (agapaō) or (LXX καρδία) — only accept real translit
-        if let open = window.firstIndex(of: "("),
-           let close = window[open...].firstIndex(of: ")") {
-            let inner = String(window[window.index(after: open)..<close])
-            if let latin = bestTranslitCandidate(in: inner) {
-                return latin
-            }
+        var candidates: [String] = []
+        let before = text[..<lemma.lowerBound].suffix(60)
+        if let open = before.lastIndex(where: { !$0.isWhitespace }), before[open] == "(" {
+            candidates += words(before[..<open]).suffix(1)
         }
-
-        // 2b) Bare Latin tokens after lemma, skipping scholarly tags (LXX, MT, …)
-        if let latin = bestTranslitCandidate(in: window) {
-            return latin
+        let after = text[lemma.upperBound...].prefix(80)
+        if let open = after.firstIndex(of: "("), latin(after[..<open]).isEmpty {
+            // Swanson sets some in pieces, and a silent letter in brackets of its own: `( rō(ʾ) š)`.
+            var depth = 0
+            candidates.append(latin(after[open...].prefix { c in
+                depth += c == "(" ? 1 : c == ")" ? -1 : 0
+                return depth > 0
+            }).joined())
         }
-        return nil
-    }
-
-    /// First plausible pronunciation token in a short post-lemma window.
-    /// After a scholarly tag like `LXX`, skip the next Latin token (usually the Greek
-    /// equivalent name, e.g. `kardía`) so we can still land on Hebrew `leb`.
-    private static func bestTranslitCandidate(in snippet: String) -> String? {
-        var i = snippet.startIndex
-        var guardCount = 0
-        var skipNextLatinAfterScholarly = false
-        while i < snippet.endIndex, guardCount < 16 {
-            guardCount += 1
-            // skip non-letters (and Greek/Hebrew script in the window)
-            while i < snippet.endIndex {
-                let ch = snippet[i]
-                if ch.isLetter, !isHebrewOrGreekScalar(ch) { break }
-                i = snippet.index(after: i)
-            }
-            guard i < snippet.endIndex else { return nil }
-            guard let tok = readLatinToken(from: snippet, at: i) else { return nil }
-            let advance = snippet.index(i, offsetBy: tok.count, limitedBy: snippet.endIndex) ?? snippet.endIndex
-            i = advance
-
-            let lower = tok.lowercased()
-                .folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX"))
-
-            // Strong+ / BDB: "LXX …" introduces Greek; next latin is often not the Hebrew sound
-            if isScholarlyEditionTag(lower) {
-                skipNextLatinAfterScholarly = true
-                continue
-            }
-            if skipNextLatinAfterScholarly {
-                skipNextLatinAfterScholarly = false
-                continue
-            }
-            if isPlausibleTranslitToken(tok) { return tok }
-        }
-        return nil
+        let next = words(after)
+        candidates.append(next.prefix(2).joined(separator: " ")) // «Beit El»
+        return Pronunciation.first(of: candidates + next, like: String(text[lemma]))
     }
 
     private static func isScholarlyEditionTag(_ lower: String) -> Bool {
@@ -1051,35 +1050,6 @@ enum StrongResolve {
 
     private static func containsHebrewOrGreek(_ s: String) -> Bool {
         s.contains { isHebrewOrGreekScalar($0) }
-    }
-
-    private static func firstLatinToken(in s: String) -> String? {
-        var i = s.startIndex
-        // skip to first Latin letter
-        while i < s.endIndex {
-            let ch = s[i]
-            if ch.isLetter, !isHebrewOrGreekScalar(ch) { break }
-            i = s.index(after: i)
-        }
-        return readLatinToken(from: s, at: i)
-    }
-
-    private static func readLatinToken(from text: String, at start: String.Index) -> String? {
-        guard start < text.endIndex else { return nil }
-        var i = start
-        var out = ""
-        while i < text.endIndex {
-            let ch = text[i]
-            if isHebrewOrGreekScalar(ch) { break }
-            if ch.isLetter || ch == "-" || ch == "'" || ch == "’" || ch == "ʻ"
-                || ch == "ʾ" || ch == "ʿ" {
-                out.append(ch)
-                i = text.index(after: i)
-            } else {
-                break
-            }
-        }
-        return out.isEmpty ? nil : out
     }
 
     /// True Latin-letter **pronunciation** (leb, al, agapao, Yejová).
@@ -1183,21 +1153,6 @@ enum StrongResolve {
             "jude", "rev",
         ]
         return books.contains(lower)
-    }
-
-    private static func splitGlossList(_ raw: String) -> [String] {
-        raw
-            .replacingOccurrences(of: "—", with: ",")
-            .replacingOccurrences(of: "–", with: ",")
-            .components(separatedBy: CharacterSet(charactersIn: ",;"))
-            .map {
-                // The last gloss inherits the sentence's full stop; a chip reading
-                // "unigénito." looks like a typo next to "único nacido".
-                $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: ".:"))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            .filter { !$0.isEmpty }
     }
 
     /// Resolve using pre-parsed tokens from one interlinear module.

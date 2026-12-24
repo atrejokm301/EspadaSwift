@@ -5,8 +5,6 @@ import SwiftUI
 /// text is drawn one section at a time under its title; otherwise exactly as before, as one
 /// run of linked text.
 struct StudySectionsText: View {
-    @Environment(ThemeManager.self) private var themes
-
     let plain: String
     let sections: [LexiconArticle.Section]
 
@@ -18,13 +16,7 @@ struct StudySectionsText: View {
                 ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                     VStack(alignment: .leading, spacing: 8) {
                         // The text before the first title has none.
-                        if !section.title.isEmpty {
-                            Text(section.title.uppercased())
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(themes.theme.accentInk)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityAddTraits(.isHeader)
-                        }
+                        if !section.title.isEmpty { StudySectionTitle(section.title) }
                         if !section.plain.isEmpty {
                             HTMLTextView(plain: section.plain)
                         }
@@ -33,5 +25,21 @@ struct StudySectionsText: View {
                 }
             }
         }
+    }
+}
+
+/// The title of a section of an entry.
+struct StudySectionTitle: View {
+    @Environment(ThemeManager.self) private var themes
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title.uppercased())
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(themes.theme.accentInk)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
     }
 }

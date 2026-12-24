@@ -17,6 +17,15 @@ enum WordHighlights {
         var colors: [Int: String]
 
         fileprivate var words: [String] { text.split(separator: " ").map(String.init) }
+        /// How many words the verse has.
+        var length: Int { text.utf8.count { $0 == UInt8(ascii: " ") } + 1 }
+
+        /// One the app could have made itself: words of a verse, with colours it knows.
+        var isSound: Bool {
+            let places = words.indices
+            return colors.keys.allSatisfy(places.contains) && colors.values.contains { !$0.isEmpty }
+                && colors.values.allSatisfy { $0.isEmpty || HighlightColor(rawValue: $0) != nil }
+        }
 
         /// Without the phrases that have no colour left; nil when none has.
         fileprivate var kept: Wording? {
@@ -71,6 +80,16 @@ enum WordHighlights {
         return out.compactMap(\.kept)
     }
 
+    /// `wordings` with the marks of another one besides, where its words have no colour yet.
+    static func adding(_ other: Wording, to wordings: [Wording]) -> [Wording] {
+        let page = other.words, shown = colors(of: wordings, on: page)
+        let bare = other.colors.filter { page.indices.contains($0.key) && shown[$0.key] == nil }
+        return HighlightColor.allCases.reduce(wordings) { out, color in
+            let words = Set(bare.filter { $0.value == color.rawValue }.keys)
+            return words.isEmpty ? out : marking(words, color, on: page, in: out)
+        }
+    }
+
     /// The marked words side by side in one colour, in reading order.
     static func strokes(of colors: [Int: HighlightColor]) -> [Stroke] {
         Set(colors.values).flatMap { color in
@@ -114,9 +133,31 @@ enum WordHighlights {
     /// Measured on 4 400 verses whose words carry Strong numbers, from RVR1960 to LBLA: 99.8 % of
     /// the words that say something are the same word there, and 95.9 % of the small ones.
     static func pairs(_ one: [String], _ other: [String]) -> [Int: Int] {
+        // (It takes a while, and is asked for over and over as marks are drawn, made and added. Not
+        // joined by spaces: «la hija» of an interlinear is one of its words.)
+        let texts = (one + ["\u{2}"] + other).joined(separator: "\u{1}") as NSString
+        if let known = knownPairs.object(forKey: texts) { return known.pairs }
+        let pairs = paired(one, other)
+        knownPairs.setObject(Pairs(pairs), forKey: texts, cost: one.count + other.count)
+        return pairs
+    }
+
+    private final class Pairs {
+        let pairs: [Int: Int]
+        init(_ pairs: [Int: Int]) { self.pairs = pairs }
+    }
+    /// (Any thread can use it, and it lets go when memory is short. In words: some thousand verses, or
+    /// thirty as long as a chapter.)
+    nonisolated(unsafe) private static let knownPairs: NSCache<NSString, Pairs> = {
+        let cache = NSCache<NSString, Pairs>()
+        cache.totalCostLimit = 200_000
+        return cache
+    }()
+
+    private static func paired(_ one: [String], _ other: [String]) -> [Int: Int] {
         let first = one.map(plain), second = other.map(plain)
         guard !second.lexicographicallyPrecedes(first) else {
-            return pairs(other, one).reduce(into: [:]) { $0[$1.value] = $1.key }
+            return paired(other, one).reduce(into: [:]) { $0[$1.value] = $1.key }
         }
         let says = first.map { !SmallWords.contains($0) }
         // Words as numbers: the table compares each pair.
@@ -127,11 +168,14 @@ enum WordHighlights {
         // In the same order, as many as can be, a small word for half of one; and of the ways to do
         // that, the one that leaves the most of them side by side, a small word above all with the
         // one after it («la casa», and not the «la» of another).
+        // (The longest there is, Daniel 12:13 with what some Bibles add to it, has 3 000 words in each.
+        // Beyond that the table would take all the memory.)
+        guard a.count * b.count <= 10_000_000 else { return [:] }
         let width = b.count + 1
         /// The most from a word of each on; and the most when the two before them are a pair.
-        var most = [Int](repeating: 0, count: (a.count + 1) * width), going = most
-        func pair(_ i: Int, _ j: Int) -> Int { (says[i] ? 1000 : 500) + going[(i + 1) * width + j + 1] }
-        func beside(_ i: Int) -> Int { i > 0 && says[i] && !says[i - 1] ? 2 : 1 }
+        var most = [Int32](repeating: 0, count: (a.count + 1) * width), going = most
+        func pair(_ i: Int, _ j: Int) -> Int32 { (says[i] ? 1000 : 500) + going[(i + 1) * width + j + 1] }
+        func beside(_ i: Int) -> Int32 { i > 0 && says[i] && !says[i - 1] ? 2 : 1 }
         for i in a.indices.reversed() {
             for j in b.indices.reversed() {
                 let without = max(most[(i + 1) * width + j], most[i * width + j + 1])
@@ -153,17 +197,22 @@ enum WordHighlights {
         }
 
         // Then what stands elsewhere in the sentence, the longest piece first, where there is no
-        // doubt which it is.
+        // doubt which it is. (Not in a text as long as a chapter, where it takes half a second; and
+        // there is an end to it, for one written to keep it busy.)
+        guard a.count * b.count <= 250_000 else { return out }
+        var steps = 0
         func common(_ i: Int, _ j: Int) -> Int {
             var count = 0
             while i + count < a.count, j + count < b.count, a[i + count] == b[j + count],
                   out[i + count] == nil, !taken.contains(j + count) { count += 1 }
+            steps += count + 1
             return count
         }
         while true {
             var piece = (i: 0, j: 0, count: 0)
             for i in a.indices where out[i] == nil {
                 for j in b.indices where a[i] == b[j] {
+                    guard steps < 5_000_000 else { return out }
                     let count = common(i, j)
                     guard count > piece.count, says[i..<(i + count)].contains(true),
                           a.indices.count(where: { common($0, j) >= count }) == 1,

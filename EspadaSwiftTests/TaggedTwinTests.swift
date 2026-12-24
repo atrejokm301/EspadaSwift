@@ -119,10 +119,12 @@ final class TaggedTwinTests: XCTestCase {
     func testTapOnPlainRV1960TakesTheTwinsOwnTag() {
         let words = readingWords(Self.jn316Plain, verse: 16)
         XCTAssertEqual(words.count, 30, "fixture: the tokenizer sees the 30 words of Jn 3:16")
+        // Those with an article, each after its own grammar tag.
+        let withArticle = ["Dios": ["G2316", "G3588"], "Hijo": ["G5207", "G3588"], "unigénito": ["G3439", "G3588"]]
         for (i, (text, codes)) in Self.jn316Expected.enumerated() {
             XCTAssertEqual(words[i], text)
             let got = TaggedTwin.codesForTap(readingWords: words, wordIndex: i, twinRaw: Self.jn316Sup)
-            XCTAssertEqual(got, codes.isEmpty ? nil : codes, "tap #\(i) «\(text)»")
+            XCTAssertEqual(got, codes.isEmpty ? withArticle[text] : codes, "tap #\(i) «\(text)»")
         }
     }
 

@@ -288,18 +288,21 @@ struct DictionaryView: View {
                 }
             }
             .listStyle(.plain)
+            .environment(\.defaultMinListRowHeight, 1)
             .scrollContentBackground(.hidden)
             .espadaProMotionScroll()
             .animation(.easeInOut(duration: 0.18), value: themes.bodyFontSize)
         }
     }
 
+    @ViewBuilder
     private func entryRow(_ entry: DictEntry) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(entry.topic)
                     .font(themes.headlineFont)
                     .foregroundStyle(themes.theme.primaryText)
+                    .accessibilityAddTraits(.isHeader)
                 if let code = entry.relatedStrong {
                     // Same badge as «Strong» in the library list.
                     Text("relacionado · \(code)")
@@ -314,13 +317,15 @@ struct DictionaryView: View {
             }
             // Tappable Strong / refs inside dictionary articles; a combined dictionary's
             // article is drawn one work at a time, under its title.
-            StudySectionsText(plain: entry.plain, sections: entry.sectionsCoverEntry ? entry.sections : [])
+            if entry.long == nil {
+                StudySectionsText(plain: entry.plain, sections: entry.sectionsCoverEntry ? entry.sections : [])
+            }
         }
         // A card with room inside, as in Léxicos: the article ran edge to edge on the Duo.
-        .espadaStudyCard()
-        .listRowInsets(EspadaShape.studyCardRowInsets)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+        .espadaStudyCardRow(entry.long == nil ? .whole : .top)
+        if let long = entry.long {
+            LongEntryRows(entry: long) { session.openStudyLink($0) }
+        }
     }
 
     // MARK: - Topic index

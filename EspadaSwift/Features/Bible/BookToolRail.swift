@@ -131,7 +131,7 @@ struct BookToolRail: View {
         GlassIconPill(systemName: "paintpalette.fill", label: "Temas") {
             showThemePicker = true
         }
-        .popover(isPresented: $showThemePicker, arrowEdge: .leading) {
+        .steadyPopover(isPresented: $showThemePicker, arrowEdge: .leading) {
             ThemePickerView(closesForReadingView: true)
                 .espadaThemePopoverFrame(wide: useWide)
                 .presentationCompactAdaptation(.sheet)

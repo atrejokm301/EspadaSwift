@@ -85,6 +85,24 @@ final class StudySession {
         guard selectionSource != .search, selectedWord != nil || strongCode != nil, let studiedToken else { return false }
         return studiedToken.id == token.id && studiedToken.book == book && studiedToken.chapter == chapter
     }
+
+    /// For a word studied that has no Strong number: what it is, and whose entry opens for it.
+    var wordLink: WordLink? {
+        guard let studiedLink, studiedLink.code == strongCode, studiedLink.link.word == selectedWord else { return nil }
+        return studiedLink.link
+    }
+
+    /// The word last tapped, if it has none, with the number that opened. (Whatever is studied
+    /// next, by whichever way, has another word or another number.)
+    private var studiedLink: StudiedLink? {
+        didSet { defaults.set(studiedLink.flatMap { try? JSONEncoder().encode($0) }, forKey: Keys.wordLink) }
+    }
+
+    private struct StudiedLink: Codable {
+        var link: WordLink
+        var code: String?
+    }
+
     var isLoadingChapter = false
     var chapterError: String?
 
@@ -111,6 +129,10 @@ final class StudySession {
     var highlights: [String: String] = [:]
     /// "book:chapter:verse" → the words of the verse marked on their own.
     private var wordHighlights: [String: [WordHighlights.Wording]] = [:]
+    /// Where the marks are copied; nowhere until the app has started.
+    private(set) var highlightCopies: HighlightCopies?
+    @ObservationIgnored private var highlightCopying: Task<Void, Never>?
+    @ObservationIgnored private var marksWereUnreadable = false
 
     /// Popup from tapping a Strong / Bible ref inside study text.
     var activePeek: StudyPeek?
@@ -197,6 +219,7 @@ final class StudySession {
         static let lexiconFile = "espada.lexicon.filename"
         static let selectedWord = "espada.selectedWord"
         static let strongCode = "espada.strongCode"
+        static let wordLink = "espada.wordLink"
         static let highlights = "espada.highlights"
         static let wordHighlights = "espada.wordHighlights"
         static let companionSpanish = "espada.companionSpanishBible"
@@ -233,18 +256,13 @@ final class StudySession {
         savedCrossReferenceFile = defaults.string(forKey: Keys.crossReferenceFile)
         selectedWord = defaults.string(forKey: Keys.selectedWord)
         strongCode = defaults.string(forKey: Keys.strongCode)
+        studiedLink = defaults.data(forKey: Keys.wordLink).flatMap { try? JSONDecoder().decode(StudiedLink.self, from: $0) }
         companionSpanishBiblePath = defaults.string(forKey: Keys.companionSpanish)
         savedCompanionSpanishFile = defaults.string(forKey: Keys.companionSpanishFile)
         activeInterlinearPath = defaults.string(forKey: Keys.interlinear)
         savedInterlinearFile = defaults.string(forKey: Keys.interlinearFile)
-        if let data = defaults.data(forKey: Keys.highlights),
-           let map = try? JSONDecoder().decode([String: String].self, from: data) {
-            highlights = map
-        }
-        if let data = defaults.data(forKey: Keys.wordHighlights),
-           let map = try? JSONDecoder().decode([String: [WordHighlights.Wording]].self, from: data) {
-            wordHighlights = map
-        }
+        highlights = savedMarks(Keys.highlights) ?? [:]
+        wordHighlights = savedMarks(Keys.wordHighlights) ?? [:]
         if let data = defaults.data(forKey: Keys.recentVerses),
            let list = try? JSONDecoder().decode([RecentVerse].self, from: data) {
             recentVerses = Array(list.prefix(Self.recentVersesLimit))
@@ -459,7 +477,8 @@ final class StudySession {
             // The dictionary's words for a number the verse leaves without Spanish (H853, which
             // Spanish has no word for) are not in the verse.
             let text = chapterVerses.first(where: { $0.verse == verse })?.plain ?? ""
-            if text.isEmpty || text.localizedCaseInsensitiveContains(s) { related.insert(s, at: 0) }
+            // (Nor is one without a number another word with the number of the one it goes with.)
+            if wordLink == nil, text.isEmpty || text.localizedCaseInsensitiveContains(s) { related.insert(s, at: 0) }
         }
         // Lexicon glosses are NOT "the same Strong in this verse" — they are the
         // dictionary's own RV1960 rendering list and now have their own row in the UI.
@@ -570,7 +589,7 @@ final class StudySession {
         }
 
         // Prefer rich chip from interlinear resolve: «Gozaos» → G5463 χαίρετε (chairete)
-        if let w = selectedWord, !w.isEmpty, let hit = strongHits.first {
+        if let w = wordLink?.phrase ?? selectedWord, !w.isEmpty, let hit = strongHits.first {
             var chip = "«\(w)» → \(hit.strong)"
             if !hit.greek.isEmpty {
                 chip += " \(hit.greek)"
@@ -578,10 +597,10 @@ final class StudySession {
             if !hit.translit.isEmpty {
                 chip += " (\(hit.translit))"
             }
-            if strongHits.count > 1 {
-                let extra = strongHits.dropFirst().prefix(2).map(\.strong).joined(separator: ", ")
-                if !extra.isEmpty { chip += " · \(extra)" }
-            }
+            // Its other numbers. (A verse can have that same one twice, as 1 Reyes 2:19 does.)
+            var codes = [hit.strong]
+            for code in strongHits.map(\.strong) where !codes.contains(code) { codes.append(code) }
+            if codes.count > 1 { chip += " · " + codes[1...].prefix(2).joined(separator: ", ") }
             return "\(locationLabel) · \(chip)"
         }
 
@@ -592,8 +611,8 @@ final class StudySession {
         if let s = strongCode, !s.isEmpty {
             parts.append("Strong \(s)")
         }
-        if let note = strongResolveNote, !note.isEmpty, strongHits.isEmpty {
-            // Short actionable note (install interlinear / no match)
+        if let note = strongResolveNote, !note.isEmpty, strongHits.isEmpty, note != lexiconError {
+            // Short actionable note (install interlinear / no match), but for what Léxico says itself.
             parts.append(note)
         }
         return parts.count > 1 ? parts.joined(separator: " · ") : nil
@@ -617,7 +636,7 @@ final class StudySession {
         } else {
             highlights.removeValue(forKey: key)
         }
-        persistHighlights()
+        persist(highlights, Keys.highlights)
     }
 
     /// The marked words of a verse, in each wording they were marked in (`WordHighlights`).
@@ -632,8 +651,68 @@ final class StudySession {
         let key = highlightKey(verse: verse)
         let marked = WordHighlights.marking(words, color, on: page, in: wordHighlights[key] ?? [])
         wordHighlights[key] = marked.isEmpty ? nil : marked
-        if let data = try? JSONEncoder().encode(wordHighlights) {
-            defaults.set(data, forKey: Keys.wordHighlights)
+        persist(wordHighlights, Keys.wordHighlights)
+    }
+
+    /// All the marks there are.
+    var highlightMarks: HighlightMarks { HighlightMarks(verses: highlights, words: wordHighlights) }
+
+    /// Adds the marks that are missing here, from a file or a copy. Nothing that is here changes.
+    @MainActor @discardableResult
+    func addHighlights(_ marks: HighlightMarks) async -> (verses: Int, words: Int) {
+        while true {
+            // Word by word it can take a second: not on the main thread.
+            let here = highlightMarks
+            let (all, added) = await Task.detached {
+                var all = here
+                let added = all.add(marks)
+                return (all, added)
+            }.value
+            // (Something was marked meanwhile.)
+            guard highlightMarks == here else { continue }
+            if added.verses > 0 {
+                highlights = all.verses
+                persist(highlights, Keys.highlights)
+            }
+            if added.words > 0 {
+                wordHighlights = all.words
+                persist(wordHighlights, Keys.wordHighlights)
+            }
+            return added
+        }
+    }
+
+    /// Has the marks copied from now on whenever they change, and once now. Those that could not be
+    /// read when the app started come back from the newest copy.
+    @MainActor
+    func keepHighlightCopies(in copies: HighlightCopies) async {
+        if marksWereUnreadable, let newest = await copies.all().first { await addHighlights(newest.marks) }
+        highlightCopies = copies
+        try? await copies.keep(highlightMarks)
+    }
+
+    /// Marks as they were saved. Those that cannot be read are put aside, or the next one made would
+    /// be saved in their place.
+    private func savedMarks<Marks: Decodable>(_ key: String) -> Marks? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        if let marks = try? JSONDecoder().decode(Marks.self, from: data) { return marks }
+        // (One put aside before stays as well.)
+        let aside = key + ".ilegible", before = defaults.data(forKey: aside)
+        defaults.set(data, forKey: before == nil || before == data ? aside : "\(aside).\(Int(Date.now.timeIntervalSince1970))")
+        marksWereUnreadable = true
+        return nil
+    }
+
+    private func persist(_ marks: some Encodable, _ key: String) {
+        guard let data = try? JSONEncoder().encode(marks) else { return }
+        defaults.set(data, forKey: key)
+        guard let highlightCopies else { return }
+        highlightCopying?.cancel()
+        // Once for several marks made one after the other.
+        highlightCopying = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let marks = self?.highlightMarks else { return }
+            try? await highlightCopies.keep(marks)
         }
     }
 
@@ -709,37 +788,15 @@ final class StudySession {
         StrongResolve.rankedInterlinearModules(store.modules(of: .bible)).first
     }
 
-    /// Wire `activeInterlinearPath` for background Spanish → Strong resolution.
+    /// Wire `activeInterlinearPath` for background Spanish → Strong resolution: the library's best.
+    /// (Whichever map had the number of a word used to stay as the first one asked, for the words
+    /// after it and the next launch too: «y» was then looked up in a Reina-Valera 1909.)
     func resolveInterlinearMapModule(from store: ModuleStore) {
         self.store = store
-        let bibles = store.modules(of: .bible)
-
-        if let resolved = resolveModule(
-            path: activeInterlinearPath,
-            filename: savedInterlinearFile,
-            kind: .bible,
-            store: store
-        ), let mod = bibles.first(where: { $0.path == resolved }),
-           StrongResolve.interlinearCandidateScore(
-               title: mod.title, filename: mod.filename,
-               abbreviation: mod.abbreviation, hasStrongs: mod.hasStrongs
-           ) > 0 {
-            activeInterlinearPath = resolved
-            interlinearMapLabel = mod.displayName
-            savedInterlinearFile = mod.filename
-            return
-        }
-
-        if let best = preferredInterlinearMap(store: store) {
-            activeInterlinearPath = best.path
-            interlinearMapLabel = best.displayName
-            savedInterlinearFile = best.filename
-            return
-        }
-
-        activeInterlinearPath = nil
-        interlinearMapLabel = nil
-        savedInterlinearFile = nil
+        let best = preferredInterlinearMap(store: store)
+        activeInterlinearPath = best?.path
+        interlinearMapLabel = best?.displayName
+        savedInterlinearFile = best?.filename
     }
 
     /// Old builds set interlinear as the active reading Bible. Move it to the silent map
@@ -1104,13 +1161,19 @@ final class StudySession {
     ///
     /// Until the index is open, which is when Léxico is first shown, only the article and the
     /// object marker are known for what they are, and go last. The rest keep their order.
-    static func preferringContentWords(_ hits: [StrongHit], store: ModuleStore?) -> [StrongHit] {
+    ///
+    /// The index is the interlinear's, which numbers few of the pronouns: they looked rare, and
+    /// «tierra» of «aquella tierra» opened one. They go last, but for a word that `isSmall`, which
+    /// can be the pronoun itself.
+    static func preferringContentWords(_ hits: [StrongHit], store: ModuleStore?, isSmall: Bool = false) -> [StrongHit] {
         let hits = TaggedTwin.primaryFirst(hits, code: \.strong)
         guard hits.count > 1, let store else { return hits }
+        let isAttached = { (hit: StrongHit) in TaggedTwin.attached.contains(hit.strong) }
+        let pronounsLast = !isSmall && !hits.allSatisfy(isAttached)
         let ranked = hits.map { hit -> (hit: StrongHit, frequency: Int) in
             let count = store.concordance(for: hit.strong, limit: 1).total
             // Unknown codes sort last rather than winning on a zero count.
-            return (hit, count == 0 ? Int.max : count)
+            return (hit, count == 0 || pronounsLast && isAttached(hit) ? Int.max : count)
         }
         guard ranked.contains(where: { $0.frequency != Int.max }) else { return hits }
         return ranked
@@ -1431,6 +1494,7 @@ final class StudySession {
         let linked: [String] = TaggedTwin.primaryFirst(token.strongCodes.compactMap { StrongResolve.normalizeStrong($0) })
 
         selectedWord = cleaned
+        studiedLink = nil
         studiedToken = StudiedToken(book: book, chapter: chapter, id: token.id)
         selectionSource = .wordTap
         wordTapSerial &+= 1
@@ -1494,8 +1558,7 @@ final class StudySession {
                 self.isResolvingStrongs = false
                 self.isLoadingLexicon = false
                 self.lexiconEntry = nil
-                self.lexiconError = self.strongResolveNote
-                    ?? "No se pudo mapear «\(resolveWord)» a Strong. Importe «RV1960+ con números Strong» o iRV 1960+ en Módulos (mapa en segundo plano mientras lee Reina Valera 1960)."
+                self.lexiconError = self.strongResolveNote ?? WordLink.notFound(resolveWord)
                 await self.reloadDictionary()
                 guard !Task.isCancelled else { return }
                 self.scheduleAvailabilityProbe()
@@ -1523,6 +1586,7 @@ final class StudySession {
             verse = verseNumber
         }
         studiedToken = token.map { StudiedToken(book: book, chapter: chapter, id: $0.id, ownWord: $0.gloss ?? "") }
+        studiedLink = nil
         ensureTokensForSelectedVerse()
         let normalized = StrongNormalizer.normalize(code)
 
@@ -1601,6 +1665,12 @@ final class StudySession {
             isResolvingStrongs = false
             return
         }
+        // No verse of the interlinear has these to look for.
+        if let prefix = HebrewParticle.prefix(StrongNormalizer.normalize(code)) {
+            isResolvingStrongs = false
+            strongHits = [StrongHit(strong: prefix.code, spanish: selectedWord ?? "", greek: prefix.script, translit: prefix.sound, sourceModule: "")]
+            return
+        }
         // Freeze BCV so a fast verse hop cannot apply Greek/Spanish from the previous verse.
         let lockedBook = book
         let lockedChapter = chapter
@@ -1644,11 +1714,6 @@ final class StudySession {
             guard strongCode.map({ StrongNormalizer.normalize($0) }) == StrongNormalizer.normalize(code)
                     || strongCode == nil else { return }
             applyStrongResolve(result)
-            if !result.interlinearPath.isEmpty {
-                activeInterlinearPath = result.interlinearPath
-                interlinearMapLabel = result.interlinearTitle
-                savedInterlinearFile = (result.interlinearPath as NSString).lastPathComponent
-            }
         } catch is CancellationError {
             return
         } catch {
@@ -1686,9 +1751,16 @@ final class StudySession {
         }
     }
 
-    /// Apply a resolve result onto selection state.
-    private func applyStrongResolve(_ result: ResolveStrongsResult) {
+    /// Apply a resolve result onto selection state. `tagged`: the numbers of the verse's words in
+    /// the tagged edition.
+    private func applyStrongResolve(_ result: ResolveStrongsResult, tagged: TaggedTwin.Numbers? = nil) {
         isResolvingStrongs = false
+        if let link = result.link {
+            // Those of a tagged word keep their order, as when that one is tapped.
+            let areTagged = tagged?.own.values.contains(result.hits.map(\.strong)) ?? false
+            applyWordLink(link, hits: areTagged ? result.hits : Self.preferringContentWords(result.hits, store: store))
+            return
+        }
         // The interlinear is asked by the code alone and answers with every place the verse has
         // it, those with Spanish first: a number tapped over «•» took another one's word.
         let ownWord = tappedNumberWord
@@ -1733,7 +1805,9 @@ final class StudySession {
             ]
         }
         strongResolveNote = result.note.isEmpty ? nil : result.note
-        strongHits = Self.preferringContentWords(strongHits, store: store)
+        strongHits = Self.preferringContentWords(
+            strongHits, store: store, isSmall: selectedWord.map { SmallWords.contains(StrongResolve.normalizeLemma($0)) } ?? false
+        )
         if let first = strongHits.first {
             // Windows: Strong code is the lexicon search key — never leave Spanish in the bar
             setLexiconSearchToStrong(first.strong)
@@ -1749,9 +1823,23 @@ final class StudySession {
         persist()
     }
 
+    /// A word without a number: the entry of the prefix it is, or of the word it goes with, if any.
+    private func applyWordLink(_ link: WordLink, hits: [StrongHit]) {
+        strongHits = hits
+        strongResolveNote = link.sentence
+        strongCode = nil
+        lexiconQueryField = ""
+        if let first = strongHits.first { setLexiconSearchToStrong(first.strong) }
+        selectedWord = link.word
+        studiedLink = StudiedLink(link: link, code: strongCode)
+        rememberCurrentDictionaryQuery()
+        rememberCurrentLexiconQuery()
+        persist()
+    }
+
     /// Own tags of the tapped word in the reading Bible's Strong-tagged edition of the same
-    /// text (TaggedTwin; the Bible itself when it carries own tags). nil when there is no twin,
-    /// the verses differ too much, or the word is untagged there.
+    /// text (TaggedTwin; the Bible itself when it carries own tags); nil when the verses differ too
+    /// much, or the word is untagged there. And those of the verse's own words. nil without a twin.
     @MainActor
     private func twinCodesForTap(
         store: ModuleStore,
@@ -1760,7 +1848,7 @@ final class StudySession {
         tokens: [VerseToken],
         wordIndex: Int?,
         verseNumber: Int
-    ) async -> (codes: [String], title: String)? {
+    ) async -> (codes: [String]?, verse: TaggedTwin.Numbers, title: String)? {
         guard let wordIndex, let biblePath = activeBiblePath else { return nil }
         let readingWords = tokens.filter(\.isTappableWord).map(\.text)
         guard wordIndex < readingWords.count else { return nil }
@@ -1769,13 +1857,15 @@ final class StudySession {
             TaggedTwinResolver.shared.twin(for: biblePath, among: bibles)
         }.value
         guard let twinPath, !Task.isCancelled,
-              let raw = try? await store.loadVerseRawAsync(modulePath: twinPath, book: b, chapter: c, verse: verseNumber),
-              let codes = TaggedTwin.codesForTap(readingWords: readingWords, wordIndex: wordIndex, twinRaw: raw)
-                ?? Self.bodyOnlyTwinCodes(tokens: tokens, wordIndex: wordIndex, twinRaw: raw)
+              let printed = try? await store.loadVerseRawAsync(modulePath: twinPath, book: b, chapter: c, verse: verseNumber)
         else { return nil }
+        let raw = StrongSlips.corrected(raw: printed, book: b, chapter: c, verse: verseNumber)
+        let codes = TaggedTwin.codesForTap(readingWords: readingWords, wordIndex: wordIndex, twinRaw: raw)
+            ?? Self.bodyOnlyTwinCodes(tokens: tokens, wordIndex: wordIndex, twinRaw: raw)
+        let own = codes == nil ? Self.ownWords(tokens, tapped: wordIndex)?.words ?? [] : []
         let title = bibles.first(where: { $0.path == twinPath }).map { $0.title.isEmpty ? $0.filename : $0.title }
             ?? (twinPath as NSString).lastPathComponent
-        return (codes, title)
+        return (codes, TaggedTwin.numbers(readingWords: own, twinRaw: raw), title)
     }
 
     /// Second try for a verse with section titles: when the whole verse does not line up with
@@ -1791,10 +1881,20 @@ final class StudySession {
     }
 
     /// The verse's own words, without those of its section titles, and which of them was tapped.
-    private static func ownWords(_ tokens: [VerseToken], tapped wordIndex: Int?) -> (words: [String], index: Int)? {
+    static func ownWords(_ tokens: [VerseToken], tapped wordIndex: Int?) -> ReadingWord? {
         let words = tokens.filter(\.isTappableWord)
         guard let wordIndex, words.indices.contains(wordIndex), words[wordIndex].titleIndex == nil else { return nil }
-        return (words.filter { $0.titleIndex == nil }.map(\.text), words[..<wordIndex].count { $0.titleIndex == nil })
+        var reading = ReadingWord(words: [], index: words[..<wordIndex].count { $0.titleIndex == nil })
+        for token in tokens where token.titleIndex == nil {
+            if token.isTappableWord {
+                reading.words.append(token.text)
+                let codes = token.numberIsGuessed ? [] : token.strongCodes.compactMap(StrongResolve.normalizeStrong)
+                if !codes.isEmpty { reading.tagged.own[reading.words.count - 1] = TaggedTwin.primaryFirst(codes) }
+            } else if token.kind == .punctuation, ReadingWord.marks.contains(token.text), !reading.words.isEmpty {
+                reading.ends.insert(reading.words.count - 1)
+            }
+        }
+        return reading
     }
 
     /// Show the twin's codes (content code first) with the interlinear's original word for the
@@ -1838,6 +1938,7 @@ final class StudySession {
             return StrongResolve.extractOriginalHeadwordFromLexiconPlain(plain) ?? ""
         }()
         let translit: String = {
+            if let sound = HebrewParticle.sound(StrongNormalizer.normalize(entry.topic)) { return sound }
             if !entry.pronunciation.isEmpty,
                StrongResolve.isPlausibleTranslitToken(entry.pronunciation) {
                 return entry.pronunciation
@@ -1955,7 +2056,7 @@ final class StudySession {
         )
         // A newer tap cancelled this one: no interlinear lookups behind it on the serial queue.
         guard !Task.isCancelled else { return }
-        if let twin {
+        if let twin, let codes = twin.codes {
             var enrich: [StrongHit] = []
             if !candidates.isEmpty {
                 enrich = (try? await store.resolveStrongsAsync(
@@ -1972,7 +2073,7 @@ final class StudySession {
                 || selectedWord?.caseInsensitiveCompare(word) == .orderedSame
                 || (surfaceWord.map { selectedWord?.caseInsensitiveCompare($0) == .orderedSame } ?? false)
             guard stillSelected else { return }
-            applyTwinCodes(twin.codes, title: twin.title, word: word, enrichFrom: enrich)
+            applyTwinCodes(codes, title: twin.title, word: word, enrichFrom: enrich)
             return
         }
 
@@ -1983,7 +2084,8 @@ final class StudySession {
         }
 
         do {
-            let reading = Self.ownWords(tokens, tapped: wordIndex)
+            var reading = Self.ownWords(tokens, tapped: wordIndex)
+            if let twin, twin.verse != .init() { reading?.tagged = twin.verse }
             // Try surface form, cleaned form, and with/without wordIndex until we get hits
             var result = try await store.resolveStrongsAsync(
                 bookNumber: tapBook,
@@ -1993,7 +2095,7 @@ final class StudySession {
                 wordIndex: wordIndex, reading: reading,
                 interlinearModules: candidates
             )
-            if result.hits.isEmpty, probeWord.caseInsensitiveCompare(word) != .orderedSame {
+            if result.isEmpty, probeWord.caseInsensitiveCompare(word) != .orderedSame {
                 result = try await store.resolveStrongsAsync(
                     bookNumber: tapBook,
                     chapter: tapChapter,
@@ -2004,7 +2106,7 @@ final class StudySession {
                 )
             }
             // Positional index from plain RV often misaligns with interlinear — retry without index
-            if result.hits.isEmpty, wordIndex != nil {
+            if result.isEmpty, wordIndex != nil {
                 result = try await store.resolveStrongsAsync(
                     bookNumber: tapBook,
                     chapter: tapChapter,
@@ -2014,7 +2116,7 @@ final class StudySession {
                     interlinearModules: candidates
                 )
             }
-            if result.hits.isEmpty, wordIndex != nil, probeWord.caseInsensitiveCompare(word) != .orderedSame {
+            if result.isEmpty, wordIndex != nil, probeWord.caseInsensitiveCompare(word) != .orderedSame {
                 result = try await store.resolveStrongsAsync(
                     bookNumber: tapBook,
                     chapter: tapChapter,
@@ -2030,31 +2132,30 @@ final class StudySession {
                 || (surfaceWord.map { selectedWord?.caseInsensitiveCompare($0) == .orderedSame } ?? false)
                 || selectedWord == nil
             guard stillSelected else { return }
+            if result.isEmpty, !preferEnrichOnly {
+                result.link = WordLink(kind: .unnumbered, language: .hebrew, word: word)
+            }
 
             if preferEnrichOnly {
                 // The word has its own numbers, and they stand: the interlinear adds the original
                 // word to them. (Its list for the word had the article first, or another number
                 // altogether, and Léxico opened that.) One it only has from the word before gives
                 // way, unless the interlinear has it for this word too, or nothing.
+                // (Or knows what it is, without a number.)
                 let linked = strongHits.map(\.strong)
                 let found = Set(result.hits.map { StrongNormalizer.normalize($0.strong) })
-                if !numberIsGuessed || found.isEmpty || !found.isDisjoint(with: linked.map(StrongNormalizer.normalize)) {
+                if !numberIsGuessed || (result.link == nil && (found.isEmpty || !found.isDisjoint(with: linked.map(StrongNormalizer.normalize)))) {
                     applyTwinCodes(linked, title: activeBibleTitle ?? "", word: word, enrichFrom: result.hits)
                 } else {
-                    applyStrongResolve(result)
+                    applyStrongResolve(result, tagged: reading?.tagged)
                 }
                 return
             }
 
-            applyStrongResolve(result)
+            applyStrongResolve(result, tagged: reading?.tagged)
             // Always push Strong into the bar after a successful map
             if let code = strongHits.first?.strong {
                 setLexiconSearchToStrong(code)
-            }
-            if !result.interlinearPath.isEmpty {
-                activeInterlinearPath = result.interlinearPath
-                interlinearMapLabel = result.interlinearTitle
-                savedInterlinearFile = (result.interlinearPath as NSString).lastPathComponent
             }
         } catch is CancellationError {
             return
@@ -2069,6 +2170,7 @@ final class StudySession {
     func clearSelection() {
         selectedWord = nil
         studiedToken = nil
+        studiedLink = nil
         strongCode = nil
         strongHits = []
         strongResolveNote = nil
@@ -2107,6 +2209,7 @@ final class StudySession {
         selectedWord = cleaned
         // The word marked in the verse is no longer the one studied.
         studiedToken = nil
+        studiedLink = nil
         selectionSource = .search
         focusedTab = .dictionary
         focusToken = UUID()
@@ -2134,6 +2237,7 @@ final class StudySession {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         studiedToken = nil
+        studiedLink = nil
 
         let isStrong = Self.isLexiconCode(trimmed)
         if isStrong {
@@ -2400,9 +2504,16 @@ final class StudySession {
             return
         }
         // With its section titles marked: their words stay in the verse's one word list.
-        selectedVerseTokens = store.tokenizeVerse(
+        var tokens = store.tokenizeVerse(
             raw: row.markedRaw ?? row.raw, verse: row.verse, titleMarks: row.markedRaw != nil
         )
+        // The number a word has here may be printed for another one; in the text it stays as it is.
+        for i in tokens.indices {
+            tokens[i].strongCodes = tokens[i].strongCodes.map {
+                StrongSlips.corrected(StrongResolve.normalizeStrong($0) ?? $0, book: book, chapter: chapter, verse: row.verse)
+            }
+        }
+        selectedVerseTokens = tokens
     }
 
     /// The word tap the dictionary's Strong bridge serves: the word as tapped, that tap's codes
@@ -2645,7 +2756,7 @@ final class StudySession {
         // (Not for a word tapped in its verse. It was looked up there, in its own place; if it has
         // no number, this found that of another one like it, or of one in the verse gone to since.)
         var strongQuery = lexiconStrongForSearchBar
-        if strongQuery == nil, studiedToken == nil, let spanish = selectedWord, !spanish.isEmpty,
+        if strongQuery == nil, studiedToken == nil, wordLink == nil, let spanish = selectedWord, !spanish.isEmpty,
            StrongResolve.isPlausibleSpanishGloss(spanish) {
             isResolvingStrongs = true
             await resolveStrongsForCurrentSelection(
@@ -2682,10 +2793,10 @@ final class StudySession {
             lexiconEntry = nil
             if lexiconNeedsStrongsBible {
                 lexiconError = "Falta el mapa Strong (iRV 1960+) en Módulos. Se usa en segundo plano para convertir la palabra española a H/G."
-            } else if let note = strongResolveNote, !note.isEmpty {
+            } else if let note = wordLink?.sentence ?? strongResolveNote, !note.isEmpty {
                 lexiconError = note
             } else if let w = selectedWord, !w.isEmpty {
-                lexiconError = "No se pudo mapear «\(w)» a un número Strong en este versículo."
+                lexiconError = WordLink.notFound(w)
             } else {
                 lexiconError = "Toque una palabra en RV1960. Espada buscará el código Strong (H/G), no el español."
             }
@@ -2704,11 +2815,13 @@ final class StudySession {
             if pa != pb { return pa > pb }
             return a.displayName.localizedCaseInsensitiveCompare(b.displayName) == .orderedAscending
         }
-        for m in preferred where !lexPaths.contains(m.path) {
+        // (One lexicon has these, if any does, and it is known which.)
+        let isParticle = HebrewParticle.isNumber(sq)
+        for m in preferred where !isParticle && !lexPaths.contains(m.path) {
             lexPaths.append(m.path)
         }
 
-        guard !lexPaths.isEmpty else {
+        guard !lexPaths.isEmpty || isParticle else {
             lexiconEntry = nil
             lexiconError = "Importe un léxico Strong en Módulos."
             return
@@ -2728,6 +2841,14 @@ final class StudySession {
                     }
                 } catch {
                     continue
+                }
+            }
+
+            if entry == nil, isParticle {
+                if let path = await store.particleLexicon(), let e = try? await store.lookupLexiconAsync(modulePath: path, strong: sq) {
+                    (entry, hitPath) = (e, path)
+                } else {
+                    entry = HebrewParticle.entry(sq)
                 }
             }
 
@@ -2958,12 +3079,6 @@ final class StudySession {
     private func persistRecentVerses() {
         if let data = try? JSONEncoder().encode(recentVerses) {
             defaults.set(data, forKey: Keys.recentVerses)
-        }
-    }
-
-    private func persistHighlights() {
-        if let data = try? JSONEncoder().encode(highlights) {
-            defaults.set(data, forKey: Keys.highlights)
         }
     }
 }

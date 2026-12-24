@@ -43,6 +43,9 @@ struct EspadaSolidButtonStyle: ButtonStyle {
                 .lineLimit(small ? 1 : 2)
                 .multilineTextAlignment(.center)
                 .minimumScaleFactor(0.6)
+                // Smaller for want of width only. Under a line of two rows rounding left it a hair less
+                // height than it asked for, and «Buscar» shrank as far as it may.
+                .fixedSize(horizontal: false, vertical: true)
                 // Beside a search field, no wider than the system's small button was: the field
                 // needs the room.
                 .padding(.horizontal, small ? 9 : 18)
@@ -134,6 +137,16 @@ struct ColumnsOrStack: Layout {
         return ideals.allSatisfy { $0 <= column + 0.5 } ? column : nil
     }
 
+    /// What a phrase in a headline (bold, serif) asks of its column: its longest word, for it wraps
+    /// there. nil for a word alone, which stays on one line and asks for itself.
+    static func ideal(ofPhrase text: String, size: CGFloat) -> CGFloat? {
+        let words = text.split(separator: " ")
+        guard words.count > 1 else { return nil }
+        let bold = UIFont.systemFont(ofSize: size, weight: .bold)
+        let font = bold.fontDescriptor.withDesign(.serif).map { UIFont(descriptor: $0, size: size) } ?? bold
+        return words.map { (String($0) as NSString).size(withAttributes: [.font: font]).width.rounded(.up) + 1 }.max()
+    }
+
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let ideals = subviews.map { $0.sizeThatFits(.unspecified).width }
         guard let width = proposal.width, width.isFinite else {
@@ -160,6 +173,52 @@ struct ColumnsOrStack: Layout {
             for subview in subviews {
                 subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: .init(width: column, height: nil))
                 x += column + spacing
+            }
+            return
+        }
+        var y = bounds.minY
+        for subview in subviews {
+            let proposal = ProposedViewSize(width: bounds.width, height: nil)
+            subview.place(at: CGPoint(x: bounds.minX, y: y), proposal: proposal)
+            y += subview.sizeThatFits(proposal).height + stackedSpacing
+        }
+    }
+}
+
+/// Two things at the two ends of a line, their last lines level; or the second under the first where
+/// the line does not hold both whole: a Strong number in pieces reads as three others.
+struct EndsOrStack: Layout {
+    /// Between them at the least.
+    var spacing: CGFloat = 14
+    /// Between them when stacked.
+    var stackedSpacing: CGFloat = 8
+
+    private func areAtTheEnds(_ subviews: Subviews, in width: CGFloat) -> Bool {
+        let widths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        return widths.reduce(0, +) + spacing * CGFloat(max(0, widths.count - 1)) <= width + 0.5
+    }
+
+    private func line(_ subviews: Subviews) -> (height: CGFloat, baseline: CGFloat) {
+        let all = subviews.map { $0.dimensions(in: .unspecified) }
+        let baseline = all.map { $0[VerticalAlignment.lastTextBaseline] }.max() ?? 0
+        return (baseline + (all.map { $0.height - $0[VerticalAlignment.lastTextBaseline] }.max() ?? 0), baseline)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let natural = subviews.map { $0.sizeThatFits(.unspecified).width }.reduce(0, +) + spacing * CGFloat(max(0, subviews.count - 1))
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? natural
+        if areAtTheEnds(subviews, in: width) { return CGSize(width: width, height: line(subviews).height) }
+        let heights = subviews.map { $0.sizeThatFits(.init(width: width, height: nil)).height }
+        return CGSize(width: width, height: heights.reduce(0, +) + stackedSpacing * CGFloat(max(0, heights.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        if areAtTheEnds(subviews, in: bounds.width) {
+            let baseline = bounds.minY + line(subviews).baseline
+            for (i, subview) in subviews.enumerated() {
+                let size = subview.dimensions(in: .unspecified)
+                let x = i == 0 ? bounds.minX : bounds.maxX - size.width
+                subview.place(at: CGPoint(x: x, y: baseline - size[VerticalAlignment.lastTextBaseline]), proposal: .unspecified)
             }
             return
         }

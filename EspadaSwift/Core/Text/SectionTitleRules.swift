@@ -498,13 +498,13 @@ struct SectionTitleRules: Equatable, Sendable {
 
     /// `raw` cut at its title lines. Empty when the entry has no title: the caller shows the
     /// entry as it always did. Nothing is dropped: the parts' texts are the entry's text.
-    func parts(of raw: String) -> [Part] {
+    func parts(of raw: String, isEnd: Bool = true) -> [Part] {
         guard !isEmpty, !raw.isEmpty else { return [] }
         let analysis = Self.lines(of: raw)
         let content = analysis.lines.indices.filter { analysis.lines[$0].hasContent }
         guard let lastContent = content.last else { return [] }
         var titles: [(line: Int, candidate: Candidate)] = []
-        for i in content where i != lastContent {
+        for i in content where i != lastContent || !isEnd {
             if let c = Self.candidate(analysis.lines[i].marked, signatures: analysis.signatures), matches(c) {
                 titles.append((i, c))
             }

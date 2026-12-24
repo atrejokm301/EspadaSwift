@@ -10,6 +10,8 @@ final class VoiceReaderTests: XCTestCase {
         var speed = 1.0
         var interrupted: (@MainActor () -> Void)?
         var interruptionEnded: (@MainActor () -> Void)?
+        var unplugged: (@MainActor () -> Void)?
+        var isAloud = true
         var lost: (@MainActor () -> Void)?
         var queue: [@MainActor () -> Void] = []
         func add(_ clip: SpeechClip, finished: @escaping @MainActor () -> Void) { queue.append(finished) }
@@ -56,6 +58,18 @@ final class VoiceReaderTests: XCTestCase {
     private func until(_ what: String, line: UInt = #line, _ test: () -> Bool) async {
         for _ in 0..<150 { if test() { return }; try? await Task.sleep(for: .milliseconds(20)) }
         XCTFail("never: \(what)", line: line)
+    }
+
+    func test_aDownloadLeftOnItsWay_isJoinedAtTheNextStart() async {
+        // (No files: it is over at once.)
+        let voice = VoiceReader(defaults: defaults, files: VoiceFiles(folder: .temporaryDirectory.appending(path: suite), files: [])) { FakeOutput() }
+        voice.goOnWithDownload()
+        XCTAssertNil(voice.download, "nobody had asked for it")
+        defaults.set(true, forKey: "voz.descargando")
+        voice.goOnWithDownload()
+        XCTAssertNotNil(voice.download)
+        await until("over") { voice.download == nil }
+        XCTAssertNil(defaults.object(forKey: "voz.descargando"), "nor is it joined a second time")
     }
 
     func test_markFollowsTheReading_withoutFillingTheRecentVerses() async {

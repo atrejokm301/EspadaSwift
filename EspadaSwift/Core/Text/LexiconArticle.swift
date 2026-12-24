@@ -19,7 +19,7 @@ import Foundation
 /// |------|-------------|---------|
 /// | lemma | `#800080` `#800000` `#0099CC` | Strong, Chávez, Swanson, Tuggy, Vine, Ortiz |
 /// | pronunciation | `#000080` (bold) | Strong, Vine, Multiléxico |
-/// | Spanish glosses | `#CC3333` | Strong, Multiléxico |
+/// | Spanish glosses | `#CC3333`; `#FF0000` after a colon | Strong, Multiléxico; STRONGes, Multiléxico Pro |
 /// | Strong cross-ref | `#808000` + underline | Strong, Vine |
 /// | verse cross-ref | `#008000` + underline | Chávez, Vine |
 /// | section header | `#008080` bold, centered `<p>` | Multiléxico (6 sub-dictionaries) |
@@ -75,20 +75,22 @@ struct LexiconArticle: Hashable, Sendable {
     /// the entry is then cut where the module moves on to another work («Diccionario Strong»,
     /// «Diccionario Tuggy»…). Without them, or when they find nothing in this entry, the
     /// older fixed layout (centred bold headings) is still recognised.
-    static func parse(_ rawDefinition: String, rules: SectionTitleRules? = nil) -> LexiconArticle {
+    /// `sections: false`: without them, for an entry that is drawn from its pieces (`LongEntry`).
+    static func parse(_ rawDefinition: String, rules: SectionTitleRules? = nil, sections: Bool = true) -> LexiconArticle {
         guard !rawDefinition.isEmpty else { return LexiconArticle() }
-        let source = rawDefinition.count > maxParseChars
+        let source = ModuleTextRepair.restoreHolams(in: rawDefinition.count > maxParseChars
             ? String(rawDefinition.prefix(maxParseChars))
-            : rawDefinition
+            : rawDefinition)
 
         var article = LexiconArticle()
         let spans = scanSpans(source)
         if !spans.isEmpty {
             article.lemma = findLemma(spans)
             article.pronunciation = findPronunciation(spans, lemma: article.lemma)
-            article.glosses = findGlosses(spans)
+            article.glosses = findGlosses(spans, in: source)
             article.strongRefs = findStrongRefs(spans, source: source)
         }
+        guard sections else { return article }
         if let learned = learnedSections(source, rules: rules, truncated: rawDefinition.count > maxParseChars) {
             article.sections = learned
             article.sectionsAreLearned = true
@@ -118,6 +120,16 @@ struct LexiconArticle: Hashable, Sendable {
         return out.contains { !$0.title.isEmpty } ? out : nil
     }
 
+    /// A piece of a long entry (`EntryCut`), cut where the module's titles stand in it. What comes
+    /// before the first one goes on with the section of the piece before. `isLast`: nothing comes
+    /// after it, and so a title at its end is none.
+    static func sections(ofPiece raw: String, rules: SectionTitleRules?, isLast: Bool) -> [Section] {
+        guard let parts = rules?.parts(of: raw, isEnd: isLast), !parts.isEmpty else {
+            return [Section(title: "", plain: ESwordText.studyPlain(raw))]
+        }
+        return parts.map { Section(title: $0.title, plain: ESwordText.studyPlain($0.rawBody)) }
+    }
+
     // MARK: - Span scanning
 
     /// One `<span>` with its attributes and decoded inner text.
@@ -126,13 +138,14 @@ struct LexiconArticle: Hashable, Sendable {
         let isBold: Bool
         let isItalic: Bool
         let isUnderlined: Bool
+        let isPiece: Bool       // the word goes on outside it: `<i>ly</i>ō`
         let text: String        // inner tags stripped, entities decoded
         let start: Int          // UTF-16 offset in source, for adjacency tests
         let end: Int
     }
 
     private static func scanSpans(_ source: String) -> [Span] {
-        guard let re = CompiledPatterns.regex(#"(?is)<span\b([^>]*)>(.*?)</span>"#) else { return [] }
+        guard let re = CompiledPatterns.regex(#"(?is)<span\b([^>]*)>(.*?)</span>(?=(\p{L}|&|<span)?)"#) else { return [] }
 
         var out: [Span] = []
         let ns = NSRange(source.startIndex..., in: source)
@@ -148,6 +161,7 @@ struct LexiconArticle: Hashable, Sendable {
                 isBold: attrs.range(of: #"(?i)font-weight\s*:\s*bold"#, options: .regularExpression) != nil,
                 isItalic: attrs.range(of: #"(?i)font-style\s*:\s*italic"#, options: .regularExpression) != nil,
                 isUnderlined: attrs.range(of: #"(?i)text-decoration\s*:[^;"']*underline"#, options: .regularExpression) != nil,
+                isPiece: match.range(at: 3).location != NSNotFound,
                 text: text,
                 start: match.range.location,
                 end: match.range.location + match.range.length
@@ -229,33 +243,16 @@ struct LexiconArticle: Hashable, Sendable {
         return fallback
     }
 
-    /// Navy span anywhere (Strong, Vine, Multiléxico), else the italic
-    /// parenthetical that sits immediately after the lemma (Swanson, Tuggy).
+    /// Navy span anywhere (Strong, Vine, Multiléxico), else the bold or italic one right after the
+    /// lemma (STRONGes, Swanson, Tuggy): the first that sounds like it. In an entry that marks no
+    /// lemma, the first navy one.
     private static func findPronunciation(_ spans: [Span], lemma: String) -> String {
-        // 1) Explicit navy marking — the publisher told us outright.
-        for span in spans where pronunciationColors.contains(span.color) {
-            let candidate = trimPronunciation(span.text)
-            if StrongResolve.isPlausibleTranslitToken(candidate) {
-                return candidate
-            }
+        let marked = spans.filter { pronunciationColors.contains($0.color) }.map(\.text)
+        guard !lemma.isEmpty, let at = spans.firstIndex(where: { $0.text == lemma }) else {
+            return marked.lazy.map(trimPronunciation).first(where: StrongResolve.isPlausibleTranslitToken) ?? ""
         }
-
-        // 2) Swanson / Tuggy: `ἀγάπη (agapē), ης (ēs)` — the italic gloss right
-        //    after the lemma span. Require adjacency so a later italic Spanish
-        //    definition can never be mistaken for a pronunciation.
-        guard !lemma.isEmpty,
-              let lemmaIndex = spans.firstIndex(where: { $0.text == lemma }) else { return "" }
-        let lemmaEnd = spans[lemmaIndex].end
-        for span in spans.dropFirst(lemmaIndex + 1) {
-            guard span.start - lemmaEnd <= 40 else { break }
-            guard span.isItalic else { continue }
-            let candidate = trimPronunciation(span.text)
-            if StrongResolve.isPlausibleTranslitToken(candidate) {
-                return candidate
-            }
-            break
-        }
-        return ""
+        let beside = spans[(at + 1)...].prefix { $0.start - spans[at].end <= 40 }.filter { ($0.isBold || $0.isItalic) && !$0.isPiece }.map(\.text)
+        return Pronunciation.first(of: marked + beside, like: lemma) ?? ""
     }
 
     /// `(agapē),` → `agapē`
@@ -270,11 +267,23 @@ struct LexiconArticle: Hashable, Sendable {
     }
 
     /// RV1960 Spanish glosses from the marked gloss run.
-    private static func findGlosses(_ spans: [Span]) -> [String] {
+    private static func findGlosses(_ spans: [Span], in source: String) -> [String] {
+        var runs = spans.filter { glossColors.contains($0.color) }
+        if runs.isEmpty {
+            // STRONGes prints the list in red after the colon: «<i>desear</i>: <red>— anhelar, desear.</red>».
+            // Any other red is only for emphasis.
+            let ns = source as NSString
+            runs = spans.filter { span in
+                guard span.color == "ff0000" else { return false }
+                let start = max(0, span.start - 80)
+                return ns.substring(with: NSRange(location: start, length: span.start - start))
+                    .range(of: #":(?:\s|&mdash;|—|<[^>]*>)*$"#, options: .regularExpression) != nil
+            }
+        }
         var out: [String] = []
         var seen = Set<String>()
-        for span in spans where glossColors.contains(span.color) {
-            for piece in splitGlossList(span.text) {
+        for span in runs {
+            for piece in GlossList.words(span.text) {
                 guard StrongResolve.isPlausibleSpanishGloss(piece) else { continue }
                 guard piece.count <= 40 else { continue }
                 let key = StrongResolve.normalizeLemma(piece)
@@ -285,19 +294,6 @@ struct LexiconArticle: Hashable, Sendable {
             }
         }
         return out
-    }
-
-    private static func splitGlossList(_ raw: String) -> [String] {
-        raw
-            .replacingOccurrences(of: "—", with: ",")
-            .replacingOccurrences(of: "–", with: ",")
-            .components(separatedBy: CharacterSet(charactersIn: ",;"))
-            .map {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .trimmingCharacters(in: CharacterSet(charactersIn: ".:"))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            .filter { !$0.isEmpty }
     }
 
     /// Strong codes this article links to — coloured cross-refs plus any `<num>` tags.

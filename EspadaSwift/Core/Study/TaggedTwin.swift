@@ -16,6 +16,8 @@ enum TaggedTwin {
         let text: String
         let key: String
         let codes: [String]
+        /// Those after several `<tvm>` in a row, which can be another word's (see `scan`).
+        var shared: [String] = []
     }
 
     /// One scanned verse: its words plus the layout counters of `text.rs` `OwnTagLayoutStats`.
@@ -58,6 +60,8 @@ enum TaggedTwin {
     /// Runs of several `<tvm>` stay untagged, as on the Mac: measured on all of RVR1960+, in the
     /// Old Testament they often belong to another Spanish word («y <tvm>C</tvm> <tvm>PO</tvm>
     /// <num>H853</num>» would give «y» the object marker), so those words use the interlinear.
+    /// Such codes are kept apart (`shared`), for a word that it has without a number, and for one
+    /// that says something, if one of them does too (`main`).
     static func scan(raw: String) -> Scan {
         var s = raw
         if s.range(of: "sup", options: .caseInsensitive) != nil {
@@ -66,21 +70,24 @@ enum TaggedTwin {
         let ns = s as NSString
         var out = Scan()
         var pending: Int? // the last word, while only spaces follow it
+        var behind: Int? // the same, after a morphology tag without codes
         for m in scanRegex.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
             if m.range(at: 1).location != NSNotFound { // own tags
                 out.numGroups += 1
                 out.afterTvm += 1
                 let run = ns.substring(with: m.range(at: 1)) as NSString
                 let codes = codeRegex.matches(in: run as String, range: NSRange(location: 0, length: run.length))
-                    .compactMap { normalize(run.substring(with: $0.range)) }
+                    .compactMap { normalize(run.substring(with: $0.range)) }.filter(isInUse)
                 if let w = pending, !codes.isEmpty {
                     var merged = out.words[w].codes
                     for c in codes where !merged.contains(c) {
                         merged.append(c)
                     }
                     out.words[w] = TaggedWord(text: out.words[w].text, key: out.words[w].key, codes: merged)
+                } else if let w = behind {
+                    out.words[w].shared = codes
                 }
-                pending = nil
+                (pending, behind) = (nil, nil)
             } else if m.range(at: 2).location != NSNotFound { // text
                 let text = ESwordText.decodeAllHTMLEntities(ns.substring(with: m.range(at: 2)))
                 let (words, endsAfterWord) = splitWords(text)
@@ -88,14 +95,16 @@ enum TaggedTwin {
                     out.words.append(TaggedWord(text: w, key: key(w), codes: []))
                 }
                 if !words.isEmpty {
-                    pending = endsAfterWord ? out.words.count - 1 : nil
+                    (pending, behind) = (endsAfterWord ? out.words.count - 1 : nil, nil)
                 } else if !text.allSatisfy(isSpace) {
-                    pending = nil
+                    (pending, behind) = (nil, nil)
                 }
             } else {
-                if ns.substring(with: m.range).lowercased().hasPrefix("<num") {
+                let tag = ns.substring(with: m.range).lowercased()
+                if tag.hasPrefix("<num") {
                     out.numGroups += 1
                 }
+                behind = tag.hasPrefix("<tvm") ? pending ?? behind : nil
                 pending = nil
             }
         }
@@ -175,6 +184,28 @@ enum TaggedTwin {
         return items.filter { !isSecondary($0) } + items.filter(isSecondary)
     }
 
+    /// What is written on to a word, or goes with it, and is never the one that says something:
+    /// articles, the object marker, pronouns, אֲשֶׁר and מִן.
+    static let attached: Set<String> = [
+        "G3588", "H853", "H834", "H4480", "H4481", "H587", "H589", "H595", "H859", "H1931", "H1992", "H2007", "H5204",
+        "G846", "G1473", "G1691", "G1698", "G1700", "G2248", "G2249", "G2254", "G2257", "G3165", "G3427", "G3450",
+        "G4571", "G4671", "G4675", "G4771", "G5209", "G5210", "G5213", "G5216",
+    ]
+    private static let prepositions: Set<String> = ["H413", "H5921", "G575", "G1519", "G1537", "G1722"]
+
+    /// Which of the numbers after several `<tvm>` is that of the word before them, one that says
+    /// something: «tomarla», H3947 H853 H1931. nil if none does, or several do. (On all of
+    /// RVR1960+, 21 000 words. Reina-Valera 1909+, tagged by others, has the same one in 98 of 100.)
+    static func main(of codes: [String]) -> String? {
+        let ones = codes.filter { !attached.contains($0) }
+        return [ones, ones.filter { !prepositions.contains($0) }].first { Set($0).count == 1 }?.first
+    }
+
+    /// Strong's go up to these. (RVR1960+ has five that are two in one: H59213651.)
+    private static func isInUse(_ code: String) -> Bool {
+        (Int(code.dropFirst()) ?? 0) <= (code.hasPrefix("G") ? 5624 : 8674)
+    }
+
     /// Index pairs (a, b) of one longest common subsequence, in order (`modules.rs` `lcs_pairs`).
     static func lcsPairs(_ a: [String], _ b: [String]) -> [(Int, Int)] {
         let n = a.count, m = b.count
@@ -219,17 +250,33 @@ enum TaggedTwin {
     /// (`readingWords`, as VerseTokenizer cut it), aligned to the twin's raw verse. Content code
     /// first. nil when the verses differ too much or that word is untagged in the twin.
     static func codesForTap(readingWords: [String], wordIndex: Int, twinRaw: String) -> [String]? {
-        guard wordIndex >= 0, wordIndex < readingWords.count else { return nil }
+        numbers(readingWords: readingWords, twinRaw: twinRaw).own[wordIndex]
+    }
+
+    /// The same for every word of the verse that has any; and those of `TaggedWord.shared`.
+    struct Numbers: Equatable, Sendable {
+        var own: [Int: [String]] = [:]
+        var shared: [Int: [String]] = [:]
+    }
+
+    static func numbers(readingWords: [String], twinRaw: String) -> Numbers {
         let twin = taggedWords(raw: twinRaw)
-        guard !twin.isEmpty, readingWords.count * twin.count <= maxLCSCells else { return nil }
+        guard !twin.isEmpty, readingWords.count * twin.count <= maxLCSCells else { return Numbers() }
         let a = readingWords.map(key)
         let b = twin.map(\.key)
         let pairs = lcsPairs(a, b)
-        guard overlap(pairs: pairs.count, a.count, b.count) >= minVerseOverlap,
-              let j = pairs.first(where: { $0.0 == wordIndex })?.1
-        else { return nil }
-        let codes = primaryFirst(twin[j].codes)
-        return codes.isEmpty ? nil : codes
+        guard overlap(pairs: pairs.count, a.count, b.count) >= minVerseOverlap else { return Numbers() }
+        return pairs.reduce(into: Numbers()) { out, pair in
+            let word = twin[pair.1]
+            // (The object marker says nothing in Spanish but the «a» of «a Dios».)
+            if !word.codes.isEmpty, word.codes != ["H853"] || SmallWords.contains(word.key) {
+                out.own[pair.0] = primaryFirst(word.codes)
+            } else if !SmallWords.contains(word.key), let main = main(of: word.shared) {
+                out.own[pair.0] = [main] + primaryFirst(word.shared.filter { $0 != main })
+            } else if !word.shared.isEmpty {
+                out.shared[pair.0] = primaryFirst(word.shared)
+            }
+        }
     }
 
     // MARK: - Finding the twin

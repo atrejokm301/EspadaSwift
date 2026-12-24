@@ -12,10 +12,14 @@ import AVFoundation
     /// iOS lets the app go on making them behind the lock screen.
     func clear()
     func stop()
-    /// Something outside stopped the sound: a call, or headphones taken off.
+    /// Something outside stopped the sound and says when it is over: a call, an alarm.
     var interrupted: (@MainActor () -> Void)? { get set }
     /// The call is over and the sound may go on.
     var interruptionEnded: (@MainActor () -> Void)? { get set }
+    /// The headphones were taken off. A call that ends later must not start it through the speaker.
+    var unplugged: (@MainActor () -> Void)? { get set }
+    /// The sound would come out of the phone itself, for everybody to hear.
+    var isAloud: Bool { get }
     /// The sound goes somewhere else now, and the clips that waited are gone.
     var lost: (@MainActor () -> Void)? { get set }
 }
@@ -23,7 +27,11 @@ import AVFoundation
 @MainActor public final class SpeakerOutput: SpeechOutput {
     public var interrupted: (@MainActor () -> Void)?
     public var interruptionEnded: (@MainActor () -> Void)?
+    public var unplugged: (@MainActor () -> Void)?
     public var lost: (@MainActor () -> Void)?
+    public var isAloud: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.allSatisfy { [.builtInSpeaker, .builtInReceiver].contains($0.portType) }
+    }
     /// The reader wants sound: not paused, not stopped.
     private var wanted = false
     private let engine = AVAudioEngine()
@@ -56,17 +64,23 @@ import AVFoundation
         }
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
             let options = AVAudioSession.InterruptionOptions(rawValue: note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
             MainActor.assumeIsolated {
                 if type == AVAudioSession.InterruptionType.began.rawValue {
-                    self?.interrupted?()
+                    // Headphones taken off can come as an interruption as well.
+                    if reason == AVAudioSession.InterruptionReason.routeDisconnected.rawValue {
+                        self?.unplugged?()
+                    } else {
+                        self?.interrupted?()
+                    }
                 } else if options.contains(.shouldResume) {
                     self?.interruptionEnded?()
                 }
             }
         })
         watch(AVAudioSession.routeChangeNotification, nil, { me, value in
-            if value == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { me.interrupted?() }
+            if value == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { me.unplugged?() }
         }, key: AVAudioSessionRouteChangeReasonKey)
         // A new output (AirPods put on) stops the engine and drops what waited.
         watch(.AVAudioEngineConfigurationChange, engine, { me, _ in

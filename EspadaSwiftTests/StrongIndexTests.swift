@@ -66,6 +66,19 @@ final class StrongIndexTests: XCTestCase {
         XCTAssertEqual(index.occurrenceCount(of: "H853"), 1)
     }
 
+    /// «padre» is printed as H21, which is a man called Abí, in 126 verses of the interlinear.
+    func testANumberPrintedForAnotherIsFiledUnderTheOneMeant() throws {
+        let bible = try makeBible([
+            (1, 2, 24, "<heb>אביו</heb>3 <num>H21</num> <blu>padre</blu>"),
+            (12, 18, 2, "<heb>אבי</heb>5 <num>H21</num> <blu>Abi</blu>"),
+        ])
+        let index = try makeIndex()
+        try index.rebuild(from: .init(path: bible))
+        XCTAssertEqual(index.occurrences(of: "H1"), [.init(book: 1, chapter: 2, verse: 24)])
+        XCTAssertEqual(index.occurrences(of: "H21"), [.init(book: 12, chapter: 18, verse: 2)])
+        XCTAssertEqual(index.strong(forForm: "אביו"), "H1", "and so is the Hebrew word tapped in an article")
+    }
+
     /// Zero-padded and spaced forms in the wild must land on the same code.
     func testCodeVariantsNormaliseToOneEntry() throws {
         let bible = try makeBible([

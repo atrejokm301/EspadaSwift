@@ -10,6 +10,7 @@ final class ModuleStore {
     /// under the same file name keeps its path, so whatever was learned from the paths alone
     /// (the badge probes) has to be asked again.
     @ObservationIgnored private(set) var catalogGeneration = 0
+    @ObservationIgnored private var knownParticleLexicon: (catalog: Int, path: String?)?
     private(set) var isScanning = false
     private(set) var lastError: String?
     private(set) var importProgress: Double?
@@ -730,7 +731,7 @@ final class ModuleStore {
         verse: Int,
         word: String,
         wordIndex: Int?,
-        reading: (words: [String], index: Int)? = nil,
+        reading: ReadingWord? = nil,
         interlinearModules: [ModuleInfo]
     ) throws -> ResolveStrongsResult {
         let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -755,6 +756,11 @@ final class ModuleStore {
                 word: trimmed,
                 note: "No hay mapa Strong (RV1960+ con números, o iRV 1960+). Impórtelo en Módulos — se usa en segundo plano mientras lee Reina Valera 1960."
             )
+        }
+
+        /// The words of a map with their numbers, and those that it prints for another one put right.
+        func numbers(_ raw: String) -> [InterlinearToken] {
+            StrongResolve.parseStrongsMapTokens(StrongSlips.corrected(raw: raw, book: bookNumber, chapter: chapter, verse: verse))
         }
 
         var lastNote = ""
@@ -802,7 +808,7 @@ final class ModuleStore {
                 }
 
                 // iRV (<blu>) **or** RV1960+ (palabra <num>H…</num>) — both map plain RV Spanish → Strong
-                tokens = StrongResolve.parseStrongsMapTokens(raw)
+                tokens = numbers(raw)
                 if tokens.isEmpty {
                     lastNote = "\(title) no tiene pares palabra↔Strong en este versículo."
                     lastPath = path
@@ -813,7 +819,40 @@ final class ModuleStore {
             }
 
             // That very word where the map can tell, and not another one like it.
-            let tapped = reading.flatMap { StrongResolve.tapped(trimmed, at: $0.index, of: $0.words, in: tokens) }
+            let lined = reading.map { StrongResolve.lined($0.words, with: tokens) } ?? [:]
+            let tapped = reading.flatMap { StrongResolve.tapped(trimmed, at: $0.index, lined, in: tokens) }
+            /// `found`; or, where that is the number of several words or of another, the one that a
+            /// Reina-Valera 1909, which others tagged, has on this very word.
+            func own(_ found: ResolveStrongsResult) -> ResolveStrongsResult {
+                let code = reading.flatMap {
+                    StrongResolve.ownNumber($0, found: found, lined: lined, in: tokens) {
+                        ranked.lazy.filter { $0.path != path && $0.filename.contains("1909") }.map { edition in
+                            numbers((try? self.loadVerseRaw(modulePath: edition.path, book: bookNumber, chapter: chapter, verse: verse)) ?? "")
+                        }.first { !$0.isEmpty } ?? []
+                    }
+                }
+                guard let code else { return found }
+                let hit = StrongHit(strong: code, spanish: trimmed, greek: "", translit: "", sourceModule: title)
+                return ResolveStrongsResult(word: trimmed, hits: [hit], interlinearPath: path, interlinearTitle: title, note: "")
+            }
+            // It says what that word is, though it has no number for it: no other map is asked. (They
+            // are asked by the word alone, and «y» opened the number of another «y».)
+            if let reading, let bare = StrongResolve.unnumbered(reading, lined: lined, in: tokens, title: title)
+                ?? StrongResolve.beside(reading, lined: lined, in: tokens, title: title) {
+                return own(ResolveStrongsResult(
+                    word: trimmed, hits: bare.hits, interlinearPath: path, interlinearTitle: title,
+                    note: bare.link?.sentence ?? "", link: bare.link
+                ))
+            }
+            if let reading, let spoken = StrongResolve.spokenWith(reading, lined: lined, in: tokens) {
+                let others = Array(ranked.drop { $0.path != path }.dropFirst())
+                var found = others.isEmpty ? .empty(word: trimmed, note: "") : try resolveStrongs(
+                    bookNumber: bookNumber, chapter: chapter, verse: verse,
+                    word: spoken.word, wordIndex: nil, interlinearModules: others
+                )
+                found.link = spoken.link
+                return found
+            }
             let result = StrongResolve.resolveFromTokens(
                 word: trimmed,
                 wordIndex: wordIndex,
@@ -827,7 +866,7 @@ final class ModuleStore {
                 StrongResolve.normalizeStrong($0.strong) != nil
                     && (StrongResolve.isPlausibleSpanishGloss($0.spanish) || !$0.greek.isEmpty)
             }) || (!result.hits.isEmpty && !isStrongQuery) {
-                return result
+                return own(result)
             }
             if isStrongQuery, !result.hits.isEmpty {
                 // Keep best reverse attempt (may only have original script)
@@ -880,7 +919,7 @@ final class ModuleStore {
         verse: Int,
         word: String,
         wordIndex: Int?,
-        reading: (words: [String], index: Int)? = nil,
+        reading: ReadingWord? = nil,
         interlinearModules: [ModuleInfo]
     ) async throws -> ResolveStrongsResult {
         try await onIOQueue {
@@ -1039,6 +1078,20 @@ final class ModuleStore {
 
     func lookupLexiconAsync(modulePath: String, strong: String) async throws -> DictEntry? {
         try await onIOQueue { try self.lookupLexicon(modulePath: modulePath, strong: strong) }
+    }
+
+    /// The lexicon that has the numbers of Hebrew's prefixes (`HebrewParticle`), if one does. Found
+    /// once, the way the badges are: asked for each «y», one lexicon after another, they pushed the
+    /// Bible and its interlinear out of the few modules kept open.
+    @MainActor
+    func particleLexicon() async -> String? {
+        if let known = knownParticleLexicon, known.catalog == catalogGeneration { return known.path }
+        let catalog = catalogGeneration, paths = modules(of: .lexicon).map(\.path)
+        let probed = await probeAvailabilityAsync(kind: .lexicon, paths: paths, book: 0, chapter: 0, verse: 0, query: "H9003")
+        guard !Task.isCancelled else { return nil }
+        let path = paths.first { probed.found[$0] == true }
+        if path != nil || !probed.unsure { knownParticleLexicon = (catalog, path) }
+        return path
     }
 
     /// What a badge probe found. `unsure`: some module could not be read for a reason that

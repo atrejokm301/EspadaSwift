@@ -79,6 +79,8 @@ struct EspadaApp: App {
                 LaunchProfiler.mark("study_queries")
 
                 await Task.yield()
+                await session.keepHighlightCopies(in: HighlightCopies())
+                voice.goOnWithDownload()
                 await store.ensurePreferredSpanishBibles()
                 // Family build: «Hijo» (G3588 G5207) needs this index to open υἱός rather than
                 // the article, so have it ready before the first word tap on a new phone.

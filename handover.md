@@ -876,8 +876,8 @@ Tried first in the visuals beta (its builds 2 to 8), like the word highlights be
   closes with a swipe towards that bar.
 - **It opens every time** (`steadyPopover`). Two ways of losing it, both reproduced: asked for within the 0.8 s iOS takes to put the
   last one away (SwiftUI then writes `false` over the new `true`), and unfolding with it open (the new button's request is refused, yet
-  `onAppear` runs, so it passed for open). The modifier looks at whether the panel is in a window, and asks again. The other popovers
-  of the app use the plain `.popover` and may lose a quick tap the same way.
+  `onAppear` runs, so it passed for open). The modifier looks at whether the panel is in a window, and asks again. Since beta 9 every
+  popover of the app is one (see «Nothing gets lost» below).
   Test: `VoicePanelOpensTests`, by hand on a closed simulated Duo (`TEST_RUNNER_ESPADA_PANEL_TAPS=1`).
 
 ---
@@ -953,13 +953,191 @@ what the colour goes on, «Versículo» or «Palabras».
     improve less, because their words are others: small words of LBLA 55 → 78 % right, RV2017 76 → 80 %, RV1909 84 → 91 %; of the
     other words 3.5 % open a wrong entry, before 6 to 10 %. RV60a (17 737 words of 778 verses, among all 304 Bibles of a real library):
     of the 3 067 words the twin leaves that have a number there, 33 % opened the right entry and 41 % none, now all of them.
-  - Left as it is: a word with no number in the interlinear is asked for in the next module by the word alone, and in about 2 % of the
-    taps that is another one's. Stopping there would also lose the words only RVR1960+ has a number for («y», «te», «le»). In TOTHTim+
-    a word after a prefix opens nothing: text stands between the prefix's number and its own.
+  - Left as it is: in TOTHTim+ a word after a prefix opens nothing: text stands between the prefix's number and its own. (What a word
+    without a number opens is told in the next section.)
 - **Not in the Mac app** (Espada3.7), which colours whole verses only.
 - Tests: `WordHighlightsTests` (four of them with random verses and choices), `StudyWordBoxTests`, `TappedWordNumberTests`, and `test_heldWord_…`,
   `test_heldVerse_…` and `test_highlightSheet_…` in `BookSpreadRenderTests`, with real touches. `test_heldWord_onTheInnerDisplay…`
   needs an unfolded simulated Duo and is skipped on a folded one; it tests the way the simulator is held (upright and sideways).
+
+---
+
+## Nothing gets lost — 2026-12-23, beta 9 (first round of making the app work flawlessly)
+
+**Entries are shown whole** (`LongEntry`, `LongEntryRows`). An entry over 48 000 bytes of markup is read and drawn in pieces of about
+half a screen. Before, it ended with «…» after 120 000 characters and past 48 000 no reference in it was a link: in a library of 245
+study modules that was 703 entries and 3 031 more. «DIOS» in the Nueva Concordancia stopped at Deu 12:20 of its 4 060 verses.
+
+- **Cut on the bytes** (`EntryCut`), where nothing breaks: at a paragraph's end; in a paragraph too long for that, before a `<ref>`, at the
+  end of a sentence, or between two words, never inside «Gén 1:5». Pictures written into their own tag, styles and scripts are left out
+  first: 75 of the 703 were long only by those. Put together the pieces are the entry: compared for 527 real ones, none loses a word.
+- **Read as the reader comes**: eight pieces at first, away from the main thread, and three times what there is each time the reader is
+  halfway through it. In smaller steps a quick finger reached the end of what had been read.
+- **One card, many rows** (`StudyCardPart`, `espadaStudyCardRow`): each row draws the card on past the edge it shares and cuts it a point
+  after, so no line shows between two. A long entry is a `List` in Léxico too: in a `LazyVStack` it went blank after a jump to its end.
+- `DictEntry.plain` and `StudyEntry.plain` of a long entry are its beginning only. Shorter entries go the way they went.
+- RTF does not come apart like this and is still cut at 120 000 characters: one entry over 48 000 in 317 study modules, shorter than that.
+  A stray `\par` in an HTML entry is no RTF.
+- Opening «el» in Multiléxico held the app up for 1.1 s in all, now 0.2 s; «Dios» in the concordance 0.33 → 0.2 s (simulator, optimised).
+
+**Highlights have copies** (`HighlightMarks`, `HighlightCopies`; «Resaltados» in Módulos). They were in the app's settings and nowhere else.
+
+- One copy for each day they change, the last 14, in `Application Support/EspadaSwift/Resaltados`. A day's copy holds all that was marked
+  at any time of that day, so what was taken away by mistake is still in it. (Today's is known by its **name**. A phone lists the files of a
+  folder under `/private/var/…` and gives the folder itself as `/var/…`: compared by address, no file of the list was ever today's, and each
+  copy would have replaced the one before. On a simulator the two are the same.) That holds too with a copy of a later day beside it, from
+  a clock that was wrong for a while.
+- A file to keep or send, and a way to add the marks of one: from another device, or from the beta. **Adding never changes a mark that is
+  there**, and the card says how many would come and asks first: what is added in one go cannot be taken away in one. Of a file only what a
+  page can draw comes in (known colours, real verses): it may be anybody's.
+- What came of it stands over the rows, in the room of the text it takes the place of: under them it was past the screen's edge, and with
+  less room the rows moved under the finger.
+- Marks that cannot be read at the start are put aside (`….ilegible`) and come back from the newest copy. The next mark used to be saved
+  over them. A day's copy that cannot be read is put aside too, never written over.
+- A mark is never left out for its length: Daniel 12:13 and Esther 10:3 have some 3 000 words where a Bible puts the additions to those
+  books there. The limits are on the work: for texts of more than 500 words each, `pairs` leaves out its second look (what stands elsewhere
+  in the sentence: half a second for those verses until now), and it gives up beyond 10 million pairs of words, which no two Bibles reach.
+  That second look ends after five million steps; the most that a real verse took was 772 000 (Deu 13:6, 10 ms).
+  From a file, a verse takes marks in at most fifty wordings and 50 000 words of them: sixteen such Bibles.
+- What was paired once is remembered (`knownPairs`): it is asked for again with every mark that is drawn, made or added. 1 500 verses with
+  two marks each are added in 0.1 s, before in 0.8 s, and not on the main thread. A mark made meanwhile stays (`addHighlights` begins again).
+  Its key is not joined by spaces: «la hija» is one word of an interlinear and two of a Bible. With the same key for both, one got the
+  places of the other, past the end of its own words.
+- The question before adding waits until the file picker is gone (0.8 s): iOS may refuse what is asked while something else goes away.
+
+**Every pop-up opens every time**: all of them are `steadyPopover` now, also the one of a held verse (`item:`). With the plain ones, 10 of 10
+quick second taps were lost in the test; with these none.
+
+- **Also right after another button's panel.** iOS refuses it while that one goes away, and writes `false` into the one asked for, which
+  looked like the reader closing it. What was never on screen nobody closed (`cameUp`): it is asked for again, and opens some 0.8 s after
+  the tap at most. For 5 s, no longer: something else is open then, and a panel that came after it would come by itself.
+- **Also when a finger closed it**, pulled down or by a tap beside it. SwiftUI says so only at the end of its going away: until then it was
+  still marked open, so a tap on its button changed nothing (15 of 16 lost in the test, now none). `ClosingProbe`, a view controller in the
+  panel, hears of it when it begins (`isBeingDismissed`; pulled down, once the finger lets go and it is not coming back).
+- **The version picked is the one that opens**, also when its button is tapped again while the list goes away: opening the list used to
+  throw away what had just been chosen in it (`ModulePickerMenu.applyPick`).
+
+**Reading aloud does not start by itself.** Headphones taken off stop it. A call that ended later made it go on, through the speaker. If they
+go during a call, it goes on after it only if the sound does not come out of the phone itself (`isAloud`): a call may take AirPods and
+give them back. (Not seen on a phone yet: which of the two iOS reports.)
+
+**The offline voice's download goes on with the phone locked**, in another app, and after Espada was closed (`VoiceDownload`, a background
+session; before, it had to stay open for 1.12 GB). The next start joins it and puts the files in place once their SHA-256 is right.
+
+- All files are asked for at once: the system only goes on with what it was asked for.
+- Begun on Wi-Fi it waits for Wi-Fi. The phone's data is used only if the reader taps «Descargar» while on it.
+- An address of the server is good for an hour. A file that waited longer is refused (403) and asked for again, twice at most.
+- Without a connection it fails only for whoever just asked for it. One begun before waits: it may have come whole meanwhile.
+- Tried on the simulator with the real files: closed at 20 %, whole when opened again; opened in the middle, joined; cancelled, nothing left.
+
+**Three small things seen on the way.**
+
+- «Buscar» shrank as far as it may whenever the line above it took two rows. `minimumScaleFactor` shrinks a label for want of height too,
+  and rounding left it a hair less than it asked for: the label of `EspadaSolidButtonStyle` keeps its own height (`fixedSize(vertical:)`).
+- At a large text size a Strong number broke in pieces («G», «44», «4») to make room for its verses. `EndsOrStack` puts them under it where
+  the line does not hold both.
+- The voice panel stayed some 46 points low, and solid, after the Duo was folded with it open, about one time in five: its height changed
+  while it came up and iOS missed it. The first guess is the most it can be now (ten folds in a row right).
+
+**Testing on the inner display.** A test host cannot unfold the simulator, but a UI test can (`XCUIDevice.shared.hinge`), and it stays open
+for the tests that run after it, until the simulator starts again. On a folded one `test_heldWord_onTheInnerDisplay…` is skipped, and the wide
+windows of the others stand in for it. And run `BookSpreadRenderTests` where the app itself has never been used: its last word and its
+modules are the test's too, and four tests failed for nothing else. Five of them are about a narrow screen's panels and fail on the open Duo,
+as they did in beta 8 (`…onANarrowScreen…`, `…onAPhone…`, `…TooLongForThePanel…`, and the two that scroll a panel): run the suite folded.
+
+---
+
+## Every word opens something in Léxico — 2026-12-23, for beta build 9
+
+In a Reina-Valera 1960, 17 % of the words opened nothing (21 % in the Old Testament), and 5 % the entry of another word, nearly all
+of them small ones («y» opened H853, or any noun of the verse). Now 0.5 % open nothing, and Léxico says why. Strong numbered no
+Hebrew prefix («en», «y», «la»), and Spanish needs words that the original does without, so most of these have no number to find:
+they open the prefix's own entry, or that of the word they go with, and a line on the card says which (`WordLink`):
+
+| Kind | What opens | The line |
+|------|-----------|----------|
+| `prefix` | the prefix: H9001–H9009 | En hebreo, «en» es un prefijo: va unido a «principio». |
+| `added` | the word it goes with | «la» no está en el hebreo: acompaña a «tarde». |
+| `inside` | the word it is said with | En hebreo, «han» y «deshonrado» son una sola palabra. |
+| `together` | the same, for several words of the original | En griego, «de» y «Dios» forman una sola expresión. |
+| `unnumbered` | the word it goes with, or nothing | «su» no tiene número propio: acompaña a «casa». |
+
+- **What the interlinear says of a word without a number** (`InterlinearToken.bare`, iRV 1960+): its Hebrew and grammar tags
+  (`written`), the place of the word it is in («► 7», `inside`), or that Spanish adds it («•», `added`). When it says one of these no other
+  map is asked. They are asked by the word alone, and «y» opened the number of some other «y».
+- **Beside the original word stands all that says it**, with the tapped one (`LinedVerse.phrase`): «no puede ser apagado» for ἄσβεστος, where
+  «ser apagado» was its contrary. It ends at the next word that has an entry of its own, and an added word from more than five words off is
+  not taken in. The longest in the Bible is nine words. The line names Spanish words only.
+- **Why a word opens nothing** is said once, in the middle of Léxico, and the bar only names the word (`contextBannerText`).
+- **Which word an added one goes with** is not said there. It is the next one of its clause that says something, else the one before,
+  and only where the tagged edition closes the phrase with the same one (19 in 20). Otherwise the line names none.
+- **The prefixes' entries** (`HebrewParticle`) are in one lexicon of the 40, Multiléxico Pro. `particleLexicon()` finds it once: asked
+  one after another at every «y», the lexicons pushed the Bible and its interlinear out of the eight modules kept open
+  (`ModuleStore.maxOpen`). Without that lexicon there is a short text of our own.
+- **Several numbers on one word** («tomarla», H3947 H853 H1931, after several `<tvm>` in RVR1960+) used to be thrown away. `TaggedTwin.main`
+  takes the only one that says something. A Reina-Valera 1909 with numbers, tagged by others, agrees in 98 of 100 (21 000 words).
+- **That 1909 is also the second witness** (`StrongResolve.ownNumber`) for a word that the interlinear has in a group with others, or not
+  at all: «hijo» of «hijo de Hinom». It is the first one *with* `<num>` tags: one of the two 1909 modules says it has numbers and has none.
+  - It is asked too for a word in grey beside a prefix or a pronoun: «trono» of «su trono, e hizo traer una silla» (1R 2:19) opened «él»,
+    because both numbered editions print its number at the «e» after it.
+  - Its number counts even if another word of the verse has it («celebrar fiesta», H2287), but for a word that the interlinear says is
+    one with another: «hizo pecar» is הֶחֱטִיא, and has nothing of «hacer».
+  - A word that opens a prefix or a pronoun without being grey does not ask. All 84 were read: the 1909 is right in about 25 («hacia» H1870)
+    and wrong in the others («Entonces» with the number of «quitó»).
+- **Pronouns, אֲשֶׁר and מִן go last** (`TaggedTwin.attached`, `preferringContentWords`) for a word that says something. The index that ranks numbers
+  by how common they are is the interlinear's, which numbers few pronouns (H1931: 1 676 verses, in RVR1960+ 10 043). They looked rare, and
+  «tierra» of «aquella tierra» opened «él».
+- **Numbers printed for another one** (`StrongSlips`): RVR1960+ and iRV 1960+ have 127 Hebrew numbers in place of others
+  («trono» H3676, «siete» H7659, «delante» H3942), in 3 598 verses. They are put right wherever a word's number comes in: the
+  words of the Bible that is read (`ensureTokensForSelectedVerse`), its edition with numbers (`twinCodesForTap`), the maps
+  (`ModuleStore.resolveStrongs`). 2 545 taps of the whole Bible open another entry for it. A number tapped in the text itself opens
+  as it is printed. The list of verses with one goes by the number meant (see the next section). The table was made from the two and Webster's of 1833,
+  and checked against RV1909+; H7928 and H2334 were taken out by hand (see the file).
+- **The map that answered last stayed first.** Whichever module had the number of a word became the first one asked for all the words
+  after it, and at the next launch too. The interlinear is now always first (`resolveInterlinearMapModule`). No measurement of single
+  taps shows this one: in use it was worse than any count said.
+- **Measured** with the app's own code outside the app: 54 548 words of every 13th verse, with the 16 tagged maps of the full library, and
+  then the whole Bible (705 942 taps, by another session with its own judge). Of the words that say something, 614 surely open another
+  one's entry, under 1 in 1 000 taps; that was much the same before, so what is gained is in the small words and in those that opened
+  nothing. A word is found in 15 to 42 ms and the entry is there in 0.07 to 0.44 s (simulator, debug build).
+- **Measured once more at the end, against beta 8**: 706 799 taps, the whole Reina-Valera 1960, with the numbers of RV1909+ as the judge.
+  Of the 333 921 words that say something 9 357 open the right entry and did not, and 203 the other way. Most of those 203 are no faults:
+  «palominos» was «hijo», «salvar» was «poder», the rest mostly another spelling of the same Hebrew word or its Aramaic twin.
+
+  | Opens nothing | before | now |
+  |---|---|---|
+  | Reina-Valera 1960 | 17.2 % | 0.5 % |
+  | RV1995 | 22.2 % | 6.5 % |
+  | RV1602P | 23.5 % | 6.4 % |
+  | LBLA | 34.2 % | 18.2 % |
+  | NVI | 49.6 % | 36.7 % |
+
+- **Left as it is:** the LBLA and the NVI have other words than the interlinear, and nothing in the library says what is behind them.
+  The tagged edition's own mistakes (Ex 8:28 «lejos» has the number of the next word) open what it says. In 32 places the line names the
+  same word twice («más» y «más»): true, but odd.
+- **Not in the Mac app** (Espada3.7).
+- **The line at the top says each number once** (`contextBannerText`): a verse that has it on two words had it twice there. It still keeps
+  the last tapped word when the reader goes to another verse, with that verse's name in front of it: old, and left as it is.
+- Tests: `WordLinkTests`, `StrongSlipsTests`, `TaggedTwinTests`, `ContentWordPreferenceTests`, and `TappedWordNumberTests` for taps all the way through. Each rule was
+  broken on purpose once, and a test noticed every time.
+
+---
+
+## The top of a dictionary entry — 2026-12-23, for beta build 9
+
+- **Pronunciation** (`Pronunciation.first(of:like:)`): a Latin word is taken for it only if its letters are the lemma's. The first
+  one after the lemma often was an abbreviation or the meaning: «partícula» for כִּי, «incluye» for ὁ. An entry that gives none shows
+  none. Right in 13 850 of 14 123 entries of STRONGes (8 229 before) and 13 656 of 13 661 of Swanson; of the others only samples were
+  checked. 16 entries of STRONGes are worse than before, mostly for typos of the module (H800, H836, G1857).
+- **The words under «Traducción en RV1960»** (`GlossList`): STRONGes and Multiléxico Pro print their list in red after a colon, which the
+  app did not know. «cansar, -se» is «cansar, cansarse» now, and a note («véase …») is no translation.
+- **Hebrew headwords with a yod for a holam** (`ModuleTextRepair.restoreHolams`): «01 Diccionario strong» and the Multiléxicos made from
+  it print יוים for יוֹם, in 1 700 of 8 674 headwords. Put right at the top of the entry; its text still has them. (Next: the same call at
+  the start of `makeStudyEntry`.)
+- **A headword printed in parts** (Abbott-Smith, Liddell-Scott: ἀνα-λύω) is shown whole.
+- **The list of verses with a number** (`StrongIndex`, schemaVersion 2) goes by the numbers meant (`StrongSlips`). The index is rebuilt once
+  after the update, in the background, in about 4 s; until then a tap works without it.
+- Tests: `PronunciationTests`, `GlossListTests`, `ModuleTextRepairTests`, `StrongIndexTests`.
 
 ---
 

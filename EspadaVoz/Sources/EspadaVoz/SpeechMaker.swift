@@ -33,7 +33,7 @@ public extension SpeechMaker {
 
 public enum VoiceError: Error, Equatable {
     case badModel(String)
-    case languageNotSpoken, tooLittleMemory
+    case languageNotSpoken, tooLittleMemory, noRoom
     case keyRefused, keyLacksSpeech, outOfCredit, busy, offline
     case service(Int)
 
@@ -45,6 +45,7 @@ public enum VoiceError: Error, Equatable {
         case .badModel: "La voz descargada no funciona. Bórrela y descárguela de nuevo."
         case .languageNotSpoken: "Esta voz no lee hebreo. Elija ElevenLabs o Gemini."
         case .tooLittleMemory: "No hay memoria libre para esta voz. Cierre otras apps, o elija ElevenLabs o Gemini."
+        case .noRoom: "No hay espacio libre en este dispositivo para descargar la voz."
         case .keyRefused: "El servicio no aceptó la clave. Revísela aquí abajo."
         case .keyLacksSpeech: "La clave no tiene permiso para leer en voz alta (Text to Speech)."
         case .outOfCredit: "Se acabó el saldo de este servicio."

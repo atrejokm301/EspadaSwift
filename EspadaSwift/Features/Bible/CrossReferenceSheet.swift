@@ -123,7 +123,7 @@ struct CrossReferenceSheet: View {
                                     .foregroundStyle(themes.theme.secondaryText)
                                     .accessibilityAddTraits(.isHeader)
                             }
-                            LinkableStudyText(plain: entry.plain, onLink: open)
+                            LinkableEntryText(plain: entry.plain, long: entry.long, onLink: open)
                         }
                         // The card of the study tabs' notes.
                         .espadaStudyCard()
@@ -171,7 +171,7 @@ struct CrossReferenceMenuButton: View {
         .accessibilityLabel("Referencias cruzadas")
         .accessibilityShowsLargeContentViewer { Label("Referencias cruzadas", systemImage: "arrow.left.arrow.right") }
         .accessibilityHint("Muestra pasajes relacionados del módulo CR para este versículo")
-        .popover(isPresented: $showBeside, arrowEdge: arrowEdge) {
+        .steadyPopover(isPresented: $showBeside, arrowEdge: arrowEdge) {
             CrossReferenceSheet()
                 .presentationCompactAdaptation(.sheet)
         }

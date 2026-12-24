@@ -170,6 +170,8 @@ struct TopicBrowsedList<EntryView: View>: View {
             }
         }
         .listStyle(.plain)
+        // The rows of a long entry are as tall as their text.
+        .environment(\.defaultMinListRowHeight, 1)
         .scrollContentBackground(.hidden)
         .espadaProMotionScroll()
     }

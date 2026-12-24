@@ -259,8 +259,6 @@ final class ModuleDatabase: @unchecked Sendable {
                     if ESwordText.looksEncrypted(comments) {
                         throw ModuleError.encrypted
                     }
-                    let plain = Self.boundedPlain(comments)
-                    guard !plain.isEmpty else { continue }
                     let label: String
                     if cb == endCh && vb == endV {
                         label = "v.\(vb)"
@@ -269,11 +267,7 @@ final class ModuleDatabase: @unchecked Sendable {
                     } else {
                         label = "\(cb):\(vb)–\(endCh):\(endV)"
                     }
-                    out.append(StudyEntry(
-                        scope: "verse", label: label, plain: plain, html: plain,
-                        sections: Self.commentarySections(comments, rules: rules),
-                        titlesWereKnown: rules != nil
-                    ))
+                    if let note = Self.makeNote(scope: "verse", label: label, comments: comments, rules: rules) { out.append(note) }
                 }
             }
 
@@ -285,17 +279,7 @@ final class ModuleDatabase: @unchecked Sendable {
                 ) {
                     let comments = cellString(row, "Comments")
                     if !comments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        let plain = Self.boundedPlain(comments)
-                        if !plain.isEmpty {
-                            out.append(StudyEntry(
-                                scope: "chapter",
-                                label: "Cap. \(chapter)",
-                                plain: plain,
-                                html: plain,
-                                sections: Self.commentarySections(comments, rules: rules),
-                        titlesWereKnown: rules != nil
-                            ))
-                        }
+                        if let note = Self.makeNote(scope: "chapter", label: "Cap. \(chapter)", comments: comments, rules: rules) { out.append(note) }
                     }
                 }
             }
@@ -308,17 +292,7 @@ final class ModuleDatabase: @unchecked Sendable {
                 ) {
                     let comments = cellString(row, "Comments")
                     if !comments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        let plain = Self.boundedPlain(comments)
-                        if !plain.isEmpty {
-                            out.append(StudyEntry(
-                                scope: "book",
-                                label: "Libro",
-                                plain: plain,
-                                html: plain,
-                                sections: Self.commentarySections(comments, rules: rules),
-                        titlesWereKnown: rules != nil
-                            ))
-                        }
+                        if let note = Self.makeNote(scope: "book", label: "Libro", comments: comments, rules: rules) { out.append(note) }
                     }
                 }
             }
@@ -1043,16 +1017,31 @@ final class ModuleDatabase: @unchecked Sendable {
     /// Always runs morphology strip (lexi/dict/cmt) so tags like `verb.hit.impf.p2.m.pl` never reach UI.
     private static func boundedPlain(_ def: String) -> String {
         let clipped = def.count > 120_000 ? String(def.prefix(120_000)) : def
-        var plain = ESwordText.moduleFieldToPlain(clipped)
-        // Defense in depth — moduleFieldToPlain already strips; keep if path changes
-        plain = ESwordText.stripMorphologyNoise(plain)
-        plain = plain
-            .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let plain = ESwordText.studyPlain(clipped)
         if def.count > 120_000, !plain.hasSuffix("…") {
             return plain + "…"
         }
         return plain
+    }
+
+    /// What is read of an entry: its text, or that of its beginning when it is so long that it comes
+    /// in pieces. `raw`: what it stores, without the pictures of a long one.
+    private static func read(_ stored: String, rules: SectionTitleRules?) -> (raw: String, plain: String, long: LongEntry?) {
+        let raw = EntryCut.isLong(stored) ? EntryCut.withoutPictures(stored) : stored
+        guard EntryCut.isLong(raw), EntryCut.comesApart(raw) else { return (raw, boundedPlain(raw), nil) }
+        let long = LongEntry(raw, rules: rules)
+        return (raw, long.beginning, long)
+    }
+
+    /// A commentary's note; nil for one without text.
+    private static func makeNote(scope: String, label: String, comments: String, rules: SectionTitleRules?) -> StudyEntry? {
+        let (raw, plain, long) = read(comments, rules: rules)
+        guard !plain.isEmpty else { return nil }
+        return StudyEntry(
+            scope: scope, label: label, plain: plain, html: plain,
+            sections: long == nil ? commentarySections(raw, rules: rules) : [],
+            titlesWereKnown: rules != nil, long: long
+        )
     }
 
     /// A commentary note cut at its learned section titles; empty when the module has none.
@@ -1070,15 +1059,18 @@ final class ModuleDatabase: @unchecked Sendable {
     /// marks lemma / pronunciation / glosses with inline colors that flattening destroys.
     /// Plain-text scraping stays as the fallback for modules that mark nothing.
     private static func makeStudyEntry(topic: String, definition: String, rules: SectionTitleRules? = nil) -> DictEntry {
-        let plain = boundedPlain(definition)
-        let article = LexiconArticle.parse(definition, rules: rules)
+        let (raw, plain, long) = read(definition, rules: rules)
+        let article = LexiconArticle.parse(raw, rules: rules, sections: long == nil)
 
-        let script = article.lemma.isEmpty
+        var script = article.lemma.isEmpty
             ? (StrongResolve.extractOriginalHeadwordFromLexiconPlain(plain) ?? "")
             : article.lemma
-        let pron = article.pronunciation.isEmpty
+        var pron = article.pronunciation.isEmpty
             ? (StrongResolve.extractTranslitFromLexiconPlain(plain) ?? "")
             : article.pronunciation
+        if let code = StrongResolve.normalizeStrong(topic), let sound = HebrewParticle.sound(code) {
+            (script, pron) = (HebrewParticle.prefix(code)?.script ?? script, sound)
+        }
         let glosses = article.glosses.isEmpty
             ? StrongResolve.extractSpanishGlossesFromLexiconPlain(plain)
             : article.glosses
@@ -1093,7 +1085,8 @@ final class ModuleDatabase: @unchecked Sendable {
             sections: article.sections,
             sectionsCoverEntry: article.sectionsAreLearned,
             titlesWereKnown: rules != nil,
-            strongRefs: article.strongRefs
+            strongRefs: article.strongRefs,
+            long: long
         )
     }
 

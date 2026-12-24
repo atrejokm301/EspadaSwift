@@ -15,7 +15,10 @@ struct VoicePanel: View {
     @State private var typedKey = ""
     @State private var keyRefused = false
     @State private var asksToRemove = false
-    @State private var contentHeight: CGFloat = 380
+    /// Until it is measured, more than the panel can be: it nearly always is. (Measured while the panel
+    /// came up, as when the Duo was folded with it open, iOS missed it, one time in five, and the
+    /// panel stayed as low as a first guess.)
+    @State private var contentHeight = EspadaAdaptive.duoPopoverIdeal.height
 
     private var theme: AppTheme { themes.theme }
     private var solid: Bool { theme.panelsAreSolid(reduceTransparency: reduceTransparency, contrast: contrast) }
@@ -168,12 +171,18 @@ struct VoicePanel: View {
     @ViewBuilder
     private func offline(_ voice: VoiceReader) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            note("Gratis y sin conexión, en este dispositivo. Lee español y griego. Es la voz ZONOS3-Mini, de Zyphra.")
+            // (Read before «Descargar». With both, the panel's last row was cut.)
+            if voice.download == nil {
+                note("Gratis y sin conexión, en este dispositivo. Lee español y griego. Es la voz ZONOS3-Mini, de Zyphra.")
+            }
             if let part = voice.download {
+                let goesOn = "La descarga sigue aunque bloquee la pantalla o use otra app."
                 ProgressView(value: part) {
-                    Text("Descargando la voz: \(Int(part * 100)) %. Deje Espada abierta.")
+                    Text("Descargando la voz: \(Int(part * 100))\u{a0}%. \(goesOn)")
                         .font(.footnote)
                         .foregroundStyle(theme.primaryText)
+                        // How much of it is the bar's own value.
+                        .accessibilityLabel("Descargando la voz. \(goesOn)")
                 }
                 .tint(theme.accent)
                 secondary("Cancelar", "xmark") { voice.cancelDownload() }
@@ -185,7 +194,11 @@ struct VoicePanel: View {
                         Text("Para volver a usarla habrá que descargarla otra vez.")
                     }
             } else {
-                if let problem = voice.downloadProblem { note(problem) }
+                if let problem = voice.downloadProblem {
+                    Label(problem, systemImage: "exclamationmark.circle")
+                        .font(.footnote)
+                        .foregroundStyle(theme.primaryText)
+                }
                 Button { voice.downloadOfflineVoice() } label: {
                     Label("Descargar (\(voice.downloadBytes.formatted(.byteCount(style: .file))))", systemImage: "arrow.down.circle")
                 }

@@ -66,7 +66,9 @@ final class TappedWordNumberTests: XCTestCase {
 
     /// The session holds it weakly.
     private var store: ModuleStore?
-    override func tearDown() async throws { store = nil }
+    /// What the session remembers for the next launch.
+    private var settings: UserDefaults?
+    override func tearDown() async throws { (store, settings) = (nil, nil) }
 
     /// A module, gone again after the test.
     private func module(_ name: String, _ ending: String, _ store: ModuleStore, _ fill: (Database) throws -> Void) throws -> String {
@@ -120,7 +122,9 @@ final class TappedWordNumberTests: XCTestCase {
         let others = try lexicons.enumerated().map { try slow("Lexicon", "lexi", store, $0, first: $1.first, last: $1.last) }
         await store.rescan()
         func path(_ file: String) throws -> String { try XCTUnwrap(store.modules.first { $0.filename == file }?.path) }
-        let session = StudySession(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        self.settings = settings
+        let session = StudySession(defaults: settings)
         session.store = store
         session.setActiveModule(path: try path(text), kind: .bible)
         session.activeInterlinearPath = try path(map)
@@ -149,10 +153,13 @@ final class TappedWordNumberTests: XCTestCase {
         XCTAssertEqual(still, 8, "\(what): still loading")
     }
 
+    /// What Léxico has for a word: the numbers, the verse's words with the first of them, and the line.
+    private typealias Found = (hits: [StrongHit], sameNumber: [String], link: WordLink?)
+
     /// What Léxico has for the words of a verse, tapped in a Bible that has their numbers itself.
     private func numbers(
         of words: [String], in verse: String, interlinear: String
-    ) async throws -> [(hits: [StrongHit], sameNumber: [String])] {
+    ) async throws -> [Found] {
         try await numbers(of: words.map { ($0, 0) }, in: verse, interlinear: interlinear)
     }
 
@@ -162,9 +169,9 @@ final class TappedWordNumberTests: XCTestCase {
     private func numbers(
         of words: [(text: String, nth: Int)], in verse: String, interlinear: String,
         next: (text: String, interlinear: String)? = nil, byVoice: Bool = false, whileLoading: Bool = false
-    ) async throws -> [(hits: [StrongHit], sameNumber: [String])] {
+    ) async throws -> [Found] {
         let (session, _) = try await reading([(verse, interlinear)] + (next.map { [$0] } ?? []), slowDictionary: whileLoading)
-        var found: [(hits: [StrongHit], sameNumber: [String])] = []
+        var found: [Found] = []
         for (word, nth) in words {
             session.selectVerse(16)
             if whileLoading, !found.isEmpty {
@@ -175,7 +182,7 @@ final class TappedWordNumberTests: XCTestCase {
             if next != nil { if byVoice { session.followReading(17) } else { session.selectVerse(17) } }
             try await settle(session, word)
             XCTAssertEqual(session.strongCode, session.strongHits.first?.strong, "\(word): Léxico opens the first")
-            found.append((session.strongHits, session.lexiconStudyContext.relatedSpanish))
+            found.append((session.strongHits, session.lexiconStudyContext.relatedSpanish, session.wordLink))
         }
         return found
     }
@@ -221,14 +228,14 @@ final class TappedWordNumberTests: XCTestCase {
 
     /// Each «de» of a verse opened the word beside the first.
     func test_aWordThatStandsThereSeveralTimes_isTheOneTapped() async throws {
-        // «Carta de Marta, hija de Ana, y de Eva»: the last «de» has no word of the original.
+        // «Carta de Marta, hija de Ana, y de Eva»: the original has no word for the last «de».
         let interlinear = "<grk>α1</grk> a <num>G1992</num> N <blu>Carta</blu> <grk>→</grk> \(grey("de")) <grk>β2</grk> b <num>G3136</num> N <blu>Marta</blu>, "
             + "<grk>γ3</grk> g <num>G2364</num> N <blu>hija</blu> <grk>→</grk> \(grey("de")) <grk>δ4</grk> d <num>G451</num> N <blu>Ana</blu>, "
             + "• <blu>y</blu> • <blu>de</blu> <grk>ε5</grk> e <num>G2096</num> N <blu>Eva</blu>"
         let tokens = StrongResolve.parseStrongsMapTokens(interlinear)
         func there(_ index: Int, of verse: String) -> String? {
             let words = VerseWordMap.words(in: verse).map(\.text)
-            return StrongResolve.tapped(words[index], at: index, of: words, in: tokens).map { "\($0.spanish) \($0.strongs)" }
+            return StrongResolve.tapped(words[index], at: index, StrongResolve.lined(words, with: tokens), in: tokens).map { "\($0.spanish) \($0.strongs)" }
         }
         let verse = "Carta de Marta, hija de Ana, y de Eva."
         XCTAssertEqual([1, 4, 5].map { there($0, of: verse) }, [#"de ["G3136"]"#, #"de ["G451"]"#, #"Ana ["G451"]"#])
@@ -237,14 +244,16 @@ final class TappedWordNumberTests: XCTestCase {
         XCTAssertEqual([1, 5, 8].map { there($0, of: "Epístola de Marta, la hija DE Ana de Belén.") }, [#"de ["G3136"]"#, #"DE ["G451"]"#, nil])
         XCTAssertTrue(StrongResolve.adding("de", in: tokens).isEmpty, "by the word alone there is no telling which")
         let tagged = StrongResolve.parseWordStrongTokens("Carta <num>G1992</num> de Marta <num>G3136</num>")
-        XCTAssertNil(StrongResolve.tapped("Marta", at: 2, of: ["Carta", "de", "Marta"], in: tagged), "only an interlinear has them all")
+        XCTAssertTrue(StrongResolve.lined(["Carta", "de", "Marta"], with: tagged).isEmpty, "only an interlinear has them all")
 
         // And with a finger, under a title that has one more.
         let found = try await numbers(
             of: [("de", 0), ("de", 1), ("de", 2), ("Ana", 0)], in: "<p><b>Carta de prueba</b></p>Carta de Marta, hija de Ana, y de Eva.",
             interlinear: interlinear)
-        XCTAssertEqual(found.map { $0.hits.map(\.strong) }, [["G3136"], ["G451"], [], ["G451"]])
-        XCTAssertEqual(found.map { $0.hits.first?.spanish }, ["de", "de", nil, "Ana"])
+        XCTAssertEqual(found.map { $0.hits.map(\.strong) }, [["G3136"], ["G451"], ["G2096"], ["G451"]])
+        XCTAssertEqual(found.map { $0.hits.first?.spanish }, ["de", "de", "de", "Ana"])
+        XCTAssertEqual(found.map { $0.link?.phrase }, ["de Marta", "de Ana", "de Eva", nil])
+        XCTAssertEqual(found.map(\.sameNumber), [[], [], [], ["Ana"]], "«de» is not another word with that number")
 
         // And on at once to a verse that has other words in their places.
         for byVoice in [true, false] {
@@ -252,7 +261,7 @@ final class TappedWordNumberTests: XCTestCase {
                 of: [("de", 0), ("de", 1), ("de", 2), ("Ana", 0)], in: "Carta de Marta, hija de Ana, y de Eva.", interlinear: interlinear,
                 next: ("Eva, hija de Marta, y de Ana, de Carta.", "<grk>ε1</grk> e <num>G2096</num> N <blu>Eva</blu> <grk>δ2</grk> d <num>G9</num> P <blu>de</blu>"),
                 byVoice: byVoice)
-            XCTAssertEqual(gone.map { $0.hits.map(\.strong) }, [["G3136"], ["G451"], [], ["G451"]], byVoice ? "by the voice" : "by hand")
+            XCTAssertEqual(gone.map { $0.hits.map(\.strong) }, [["G3136"], ["G451"], ["G2096"], ["G451"]], byVoice ? "by the voice" : "by hand")
         }
     }
 
@@ -263,17 +272,22 @@ final class TappedWordNumberTests: XCTestCase {
     func test_aWordWithoutANumber_opensNoneLikeIt() async throws {
         let interlinear = twoDaughters
         let found = try await numbers(of: ["Hija", "hija", "Eva"], in: "Hija Ana, hija Eva.", interlinear: interlinear)
-        XCTAssertEqual(found.map { $0.hits.map(\.strong) }, [["G2364"], [], ["G2096"]])
+        XCTAssertEqual(found.map { $0.hits.map(\.strong) }, [["G2364"], ["G2096"], ["G2096"]], "the one it goes with, and not the other «hija»")
+        XCTAssertEqual(found.map { $0.link?.sentence }, [nil, "No se encontró una palabra griega para «hija»: acompaña a «Eva».", nil])
         let quick = try await numbers(
             of: [("Hija", 0), ("hija", 0), ("Eva", 0)], in: "Hija Ana, hija Eva.", interlinear: interlinear, whileLoading: true)
-        XCTAssertEqual(quick.map { $0.hits.map(\.strong) }, [["G2364"], [], ["G2096"]], "tapped while the word before was loading")
+        XCTAssertEqual(quick.map { $0.hits.map(\.strong) }, [["G2364"], ["G2096"], ["G2096"]], "tapped while the word before was loading")
+        // By itself between commas it goes with none.
+        let alone = try await numbers(of: ["Hija", "hija"], in: "Hija Ana, hija, Eva.", interlinear: interlinear)
+        XCTAssertEqual(alone.map { $0.hits.map(\.strong) }, [["G2364"], []])
+        XCTAssertEqual(alone.last?.link?.sentence, "No se encontró una palabra griega para «hija».")
     }
 
     /// Another lexicon looked the word up by itself too: «hija», which has no number, got that of
     /// the other one. And what it was still reading came over the word tapped meanwhile.
     func test_aChangeOfLexicon_keepsToTheWordTapped() async throws {
         let (session, lexicons) = try await reading(
-            [("Hija Ana, hija Eva.", twoDaughters)],
+            [("Hija Ana, hija, Eva.", twoDaughters)],
             lexicons: [(first: ["G2096"], last: []), (first: [], last: []), (first: [], last: ["G2364"])])
         session.setActiveModule(path: lexicons[0], kind: .lexicon)
         try tap("hija", in: session)
@@ -308,9 +322,289 @@ final class TappedWordNumberTests: XCTestCase {
         XCTAssertEqual(session.lexiconEntry?.topic, "G2096")
     }
 
+    /// «En casa de Ana, hija, y Eva»: «en» and «y» are prefixes, «de» is said by «Ana», and «hija» goes
+    /// with none.
+    private var atHome: String {
+        func prefix(_ script: String, _ place: Int, _ tag: String, _ word: String) -> String {
+            "<heb>\(script)</heb>\(place) <span style=\"color:#804DB3;\"><sup> \(tag)</sup></span> <blu>\(word)</blu> "
+        }
+        return prefix("בְּ", 1, "PB", "En") + "<heb>בַיִת</heb>2 <num>H1004</num>:NCcSMC <blu>casa</blu> <heb>→</heb> \(grey("de")) "
+            + "<heb>חַנָּה</heb>3 <num>H2584</num>:NPDSFN <blu>Ana,</blu> • <blu>hija,</blu> " + prefix("וְ", 4, "CC", "y")
+            + "<heb>חַוָּה</heb>5 <num>H2332</num>:NPDSFN <blu>Eva.</blu>"
+    }
+
+    /// The numbers of Hebrew's prefixes are in one lexicon of the library, seldom the one in use.
+    func test_aPrefix_opensInTheLexiconThatHasIt() async throws {
+        let (session, lexicons) = try await reading(
+            [("En casa de Ana, hija, y Eva.", atHome)], lexicons: [(first: ["H2584"], last: []), (first: [], last: ["H9003", "H9010"])])
+        session.setActiveModule(path: lexicons[0], kind: .lexicon)
+        try tap("En", in: session)
+        try await settle(session, "En")
+        XCTAssertEqual(session.strongCode, "H9003")
+        XCTAssertEqual(session.lexiconEntry?.topic, "H9003")
+        XCTAssertEqual(session.lexiconEntry?.plain, "Su artículo.", "that lexicon's")
+        XCTAssertEqual(session.activeLexiconPath, lexicons[0], "the one picked stays")
+        XCTAssertEqual(session.lexiconEntry?.pronunciation, "be")
+        XCTAssertEqual(session.contextBannerText, "Juan 3:16 · «En» → H9003 בְּ (be)")
+        XCTAssertEqual(session.wordLink?.sentence, "En hebreo, «En» es un prefijo: va unido a «casa».")
+        XCTAssertEqual(session.selectedWord, "En")
+
+        try tap("de", in: session)
+        try await settle(session, "de")
+        XCTAssertEqual(session.lexiconEntry?.topic, "H2584")
+        XCTAssertEqual(session.wordLink?.phrase, "de Ana")
+        XCTAssertTrue(session.contextBannerText?.hasPrefix("Juan 3:16 · «de Ana» → H2584") ?? false)
+        try tap("Ana", in: session)
+        try await settle(session, "Ana")
+        XCTAssertEqual(session.lexiconEntry?.topic, "H2584")
+        XCTAssertNil(session.wordLink, "the same number, and it is its own")
+
+        // One of them typed, and one of which only that lexicon knows anything.
+        session.searchLexicon("H9003")
+        try await settle(session, "H9003")
+        XCTAssertEqual(session.strongHits.first?.greek, "בְּ")
+        XCTAssertNil(session.wordLink)
+        session.searchLexicon("H9010")
+        try await settle(session, "H9010")
+        XCTAssertEqual(session.lexiconEntry?.topic, "H9010")
+    }
+
+    func test_aPrefix_withNoLexiconForIt_hasTheAppsOwnMeaning() async throws {
+        let (session, lexicons) = try await reading([("En casa de Ana, hija, y Eva.", atHome)], lexicons: [(first: ["H2584"], last: [])])
+        session.setActiveModule(path: lexicons[0], kind: .lexicon)
+        for (word, code) in [("En", "H9003"), ("y", "H9002")] {
+            try tap(word, in: session)
+            try await settle(session, word)
+            XCTAssertEqual(session.lexiconEntry, HebrewParticle.entry(code), word)
+            XCTAssertEqual(session.strongCode, code)
+            XCTAssertNil(session.lexiconError)
+        }
+        session.searchLexicon("H9010")
+        try await settle(session, "H9010")
+        XCTAssertNil(session.lexiconEntry, "of this one the app knows nothing")
+        XCTAssertNotNil(session.lexiconError)
+    }
+
+    /// The app opens on the word last tapped, by itself and with no place in its verse. «hija» was
+    /// looked up like that, and opened another word's number.
+    func test_afterARelaunch_itIsStillTheWordTapped() async throws {
+        let verse = "Hija Eva. En casa de Ana, hija, y Eva."
+        let interlinear = "<heb>בַּת</heb>9 <num>H1323</num>:NCcSFC <blu>Hija</blu> <heb>חַוָּה</heb>10 <num>H2332</num>:NPDSFN <blu>Eva.</blu> " + atHome
+        let (session, lexicons) = try await reading([(verse, interlinear)], lexicons: [(first: ["H9003", "H2584", "H1323"], last: [])])
+        session.setActiveModule(path: lexicons[0], kind: .lexicon)
+        for (word, code) in [("En", "H9003"), ("de", "H2584"), ("hija", nil)] {
+            try tap(word, in: session)
+            try await settle(session, word)
+            XCTAssertEqual(session.strongCode, code)
+            let line = try XCTUnwrap(session.wordLink?.sentence, word)
+
+            let again = StudySession(defaults: try XCTUnwrap(settings))
+            again.store = store
+            XCTAssertEqual(again.wordLink, session.wordLink, word)
+            await again.reloadLexicon()
+            XCTAssertEqual(again.strongCode, code, word)
+            XCTAssertEqual(again.lexiconEntry?.topic, code, word)
+            XCTAssertEqual(again.wordLink?.sentence, line, word)
+            XCTAssertEqual(again.lexiconError, code == nil ? line : nil, word)
+            XCTAssertEqual(again.contextBannerText, session.contextBannerText, word)
+            if code == nil { XCTAssertEqual(session.contextBannerText, "Juan 3:16 · «\(word)»", "why is said once, in Léxico") }
+        }
+        // Whatever comes after is another word.
+        session.searchDictionary("hija")
+        XCTAssertNil(session.wordLink)
+        XCTAssertNil(StudySession(defaults: try XCTUnwrap(settings)).wordLink)
+    }
+
+    /// In a Bible with numbers a word without any carries that of the one before it.
+    func test_inABibleWithNumbers_theWordThatHasNone() async throws {
+        let found = try await numbers(
+            of: ["en", "casa", "suya", "de", "hija"], in: "Vive <num>H3427</num> en casa <num>H1004</num> suya de Ana <num>H2584</num>, hija.",
+            interlinear: "<heb>יֵשֶׁב</heb>1 <num>H3427</num>:VqAmSM3 <blu>Vive</blu> <heb>בְּ</heb>2 <span><sup> PB</sup></span> <blu>en</blu> "
+                + "<heb>בַיִת</heb>3 <num>H1004</num>:NCcSMC <blu>casa</blu> <heb>←</heb> \(grey("suya")) "
+                + "<heb>→</heb> \(grey("de")) <heb>חַנָּה</heb>4 <num>H2584</num>:NPDSFN <blu>Ana,</blu> • <blu>hija.</blu>")
+        XCTAssertEqual(found.map { $0.hits.map(\.strong) }, [["H9003"], ["H1004"], ["H1004"], ["H2584"], []])
+        XCTAssertEqual(found.map { $0.link?.kind }, [.prefix, nil, .inside, .inside, .added], "even where it carries the right one")
+    }
+
+    /// A word whose number only another map has does not make that one the first asked for the words
+    /// after it, nor for the next launch.
+    func test_theInterlinearStaysTheFirstAsked() async throws {
+        let raw = "<heb>אַחֲרֵי</heb>1 <span><sup> PF</sup></span> <blu>Detrás</blu> <heb>←</heb> \(grey("de")) <heb>בַיִת</heb>2 <num>H1004</num>:NCcSMC <blu>casa</blu> "
+            + "<heb>וְ</heb>3 <span><sup> CC</sup></span> <blu>y</blu> <heb>אוֹר</heb>4 <num>H216</num>:NCcSMN <blu>luz.</blu>"
+        let (session, _) = try await reading([("Detrás de casa y luz.", raw)])
+        let store = try XCTUnwrap(store), interlinear = try XCTUnwrap(session.activeInterlinearPath)
+        let other = try bible("Otra con números Strong", store, ["Detrás <num>H310</num> de casa <num>H1004</num> y <num>H1961</num> luz <num>H216</num>."])
+        await store.rescan()
+        for (word, code) in [("y", "H9002"), ("Detrás", "H310"), ("y", "H9002"), ("de", "H310"), ("casa", "H1004"), ("y", "H9002")] {
+            try tap(word, in: session)
+            try await settle(session, word)
+            XCTAssertEqual(session.strongCode, code, word)
+            XCTAssertEqual(session.activeInterlinearPath, interlinear, word)
+        }
+        // One that an older version left there is put right.
+        let settings = try XCTUnwrap(settings)
+        settings.set(store.modules.first { $0.filename == other }?.path, forKey: "espada.interlinearMap")
+        settings.set(other, forKey: "espada.interlinearMap.filename")
+        let again = StudySession(defaults: settings)
+        again.applyDefaultModules(from: store)
+        XCTAssertEqual(again.activeInterlinearPath, StrongResolve.rankedInterlinearModules(store.modules(of: .bible)).first?.path)
+        XCTAssertNotEqual((again.activeInterlinearPath as NSString?)?.lastPathComponent, other)
+    }
+
+    /// «padre» with the number of a man called Abí, in a Bible with numbers and in the interlinear.
+    func test_aNumberPrintedForAnother_opensTheOneMeant() async throws {
+        let rows = "<heb>שׁוּט</heb>2 <num>H7751</num>:VqPMSA <blu>rema</blu>"
+        let (session, _) = try await reading([
+            ("Padre <num>H21</num> rema <num>H7751</num>.", rows),
+            ("Padre rema.", "<heb>אָב</heb>1 <num>H21</num>:NCcSMS <blu>Padre</blu> \(rows)"),
+        ])
+        for verse in [16, 17] {
+            session.selectVerse(verse)
+            try tap("Padre", in: session)
+            try await settle(session, "Padre")
+            XCTAssertEqual(session.strongHits.map(\.strong), ["H1"], "Juan 3:\(verse)")
+            XCTAssertEqual(session.strongCode, "H1")
+        }
+    }
+
+    /// The same in a Bible without numbers: they come from the edition of its text that has them.
+    func test_aNumberPrintedForAnother_inTheEditionWithNumbers() async throws {
+        let (session, _) = try await reading([("Padre rema.", "<heb>שׁוּט</heb>2 <num>H7751</num>:VqPMSA <blu>rema</blu>")])
+        let store = try XCTUnwrap(store)
+        func edition(_ name: String, _ text: String) throws -> String {
+            try module("\(name) de prueba", "bbli", store) { d in
+                try d.execute(sql: "CREATE TABLE Bible (Book INT, Chapter INT, Verse INT, Scripture TEXT)")
+                for (book, chapter, verse) in TaggedTwin.probes + TaggedTwin.layoutSample {
+                    try d.execute(sql: "INSERT INTO Bible VALUES (?, ?, ?, ?)", arguments: [book, chapter, verse, text])
+                }
+            }
+        }
+        let plain = try edition("Texto", "Padre rema.")
+        _ = try edition("Texto con números 1960+", "Padre <tvm>NCSSM</tvm> <num>H21</num> rema <tvm>VQP</tvm> <num>H7751</num>.")
+        await store.rescan()
+        session.setActiveModule(path: try XCTUnwrap(store.modules.first { $0.filename == plain }?.path), kind: .bible)
+        await session.reloadChapter()
+        try tap("Padre", in: session)
+        try await settle(session, "Padre")
+        XCTAssertEqual(session.strongHits.map(\.strong), ["H1"])
+        try tap("rema", in: session)
+        try await settle(session, "rema")
+        XCTAssertEqual(session.strongHits.first?.strong, "H7751", "from the same edition")
+    }
+
+    /// The interlinear has «casa de Ana» as one: «casa» opened the entry of «Ana».
+    func test_aWordInAGroup_opensItsOwn_ifAnotherEditionTells() async throws {
+        let raw = "<heb>→</heb> \(grey("Casa")) <heb>→</heb> \(grey("de")) ‹ <heb>בֵית</heb>1 <heb>חַנָּה</heb>2 › <num>H2584</num>:<num>H1004</num>:NPLSFN <blu>Ana</blu>"
+        let (session, _) = try await reading([("Casa de Ana.", raw)])
+        let store = try XCTUnwrap(store)
+        func opened(_ word: String) async throws -> [String?] {
+            try tap(word, in: session)
+            try await settle(session, word)
+            return [session.strongCode, session.wordLink?.sentence]
+        }
+        let together = "En hebreo, «Casa» y «Ana» forman una sola expresión."
+        let alone = try await opened("Casa")
+        XCTAssertEqual(alone, ["H2584", together], "in a library without one")
+        // One of them has its numbers written another way, and none that can be read.
+        for text in ["Casa H1004 de Ana H2584.", "Casa <num>H1004</num> de Ana <num>H2584</num>."] {
+            _ = try bible("Reina Valera 1909 con números \(text.count)", store, [text])
+        }
+        await store.rescan()
+        let casa = try await opened("Casa"), de = try await opened("de"), ana = try await opened("Ana")
+        XCTAssertEqual(casa, ["H1004", nil])
+        XCTAssertEqual(de, ["H2584", "En hebreo, «de» y «Ana» forman una sola expresión."])
+        XCTAssertEqual(ana, ["H2584", nil])
+    }
+
+    /// The entry of a pronoun opened for words that say something and for those beside them: the
+    /// interlinear numbers few, so in its index they are rare.
+    func test_ofSeveralNumbers_thatOfTheWordOpens() async throws {
+        func door(_ word: String, _ code: String = "<num>H1817</num>") -> String { "<heb>דֶּלֶת</heb>1 \(code):NCcSFC <blu>\(word)</blu>" }
+        let on = "<heb>עַל</heb>2 <num>H5921</num>:Pu <blu>sobre</blu>"
+        let house = "<heb>בַּיִת</heb>1 <num>H1004</num>:NCcMSA <blu>casa</blu>"
+        let (session, _) = try await reading([
+            ("La puerta <num>H1817</num><num>H1931</num> buena <num>H2896</num>.", "• <blu>La</blu> \(door("puerta")) <heb>טוֹב</heb>2 <num>H2896</num>:JNSF <blu>buena</blu>"),
+            ("Una puerta.", "• <blu>Una</blu> \(door("puerta", "<num>H5921</num>:<num>H1817</num>"))"),
+            ("Aquella puerta sobre.", "\(door("Aquella puerta", "<num>H1931</num>:<num>H1817</num>")) \(on)"),
+            ("Sobre.", on), ("Sobre.", on),
+            ("La casa <num>H1004</num><num>H7394</num>.", "• <blu>La</blu> \(house)"), ("Casa.", house), ("Casa, Recab.", "\(house) <heb>רֵכָב</heb>2 <num>H7394</num>:NPMSA <blu>Recab</blu>"),
+        ])
+        let store = try XCTUnwrap(store)
+        store.ensureStrongIndex(interlinearPath: session.activeInterlinearPath)
+        let end = Date().addingTimeInterval(20)
+        while store.concordance(for: "H1931").total == 0, Date() < end { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(["H1931", "H1817", "H5921", "H7394", "H1004"].map { store.concordance(for: $0).total }, [1, 3, 4, 1, 3], "as common as they are here")
+        func opened(_ verse: Int, _ word: String) async throws -> [String] {
+            if session.verse != verse { session.selectVerse(verse) }
+            try tap(word, in: session)
+            try await settle(session, word)
+            XCTAssertEqual(session.strongCode, session.strongHits.first?.strong, word)
+            return session.strongHits.map(\.strong)
+        }
+        for word in ["puerta", "La"] {
+            let numbers = try await opened(16, word)
+            XCTAssertEqual(numbers, ["H1817", "H1931"], "«\(word)»: as the edition with numbers has them")
+        }
+        XCTAssertEqual(session.wordLink?.sentence, "«La» no está en el hebreo: acompaña a «puerta».")
+        for word in ["puerta", "Una"] {
+            let numbers = try await opened(17, word)
+            XCTAssertEqual(numbers, ["H1817", "H5921"], "«\(word)»: the interlinear's, the least common first")
+        }
+        let door = try await opened(18, "puerta"), that = try await opened(18, "Aquella")
+        XCTAssertEqual(door, ["H1817", "H1931"], "the pronoun last")
+        XCTAssertEqual(that, ["H1931", "H1817"], "but for a word that can be one")
+        for word in ["casa", "La"] {
+            let numbers = try await opened(21, word)
+            XCTAssertEqual(numbers, ["H1004", "H7394"], "«\(word)»: the edition's order, though the second is less common")
+        }
+    }
+
+    /// The line is of the word it was found for, and of the number that opened with it.
+    func test_theLine_isOfNoOtherWord() throws {
+        let suite = "TappedWordNumberTests \(UUID().uuidString)", settings = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        let link = WordLink(kind: .added, language: .hebrew, word: "una", host: "casa", phrase: "una casa")
+        func line(_ word: String, _ code: String?) throws -> WordLink? {
+            settings.set(try JSONSerialization.data(withJSONObject: ["link": try JSONSerialization.jsonObject(with: JSONEncoder().encode(link)), "code": "H1004"]), forKey: "espada.wordLink")
+            settings.set(word, forKey: "espada.selectedWord")
+            settings.set(code, forKey: "espada.strongCode")
+            return StudySession(defaults: settings).wordLink
+        }
+        XCTAssertEqual(try line("una", "H1004"), link)
+        XCTAssertNil(try line("casa", "H1004"))
+        XCTAssertNil(try line("una", "H2584"))
+        XCTAssertNil(try line("una", nil))
+    }
+
+    /// Neither the Bible's own numbers nor the interlinear. It is said in one place.
+    func test_aWordNothingIsKnownOf_saysSo() async throws {
+        let (session, _) = try await reading([("En casa de Ana, hija, y Eva; adiós.", atHome)])
+        try tap("adiós", in: session)
+        try await settle(session, "adiós")
+        XCTAssertNil(session.strongCode)
+        XCTAssertEqual(session.lexiconError, "No se encontró el número Strong de «adiós» en este versículo. Toque otra palabra.")
+        XCTAssertEqual(session.contextBannerText, "Juan 3:16 · «adiós»")
+    }
+
+    /// A verse with that number on two words («trono» and «silla») had it twice in the line at the top.
+    func test_theLineAtTheTop_saysEachNumberOnce() throws {
+        let suite = "TappedWordNumberTests \(UUID().uuidString)"
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        let session = StudySession(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        session.selectedWord = "trono"
+        func line(_ codes: [String]) -> String? {
+            session.strongHits = codes.map { StrongHit(strong: $0, spanish: "trono", greek: "כִּסֵּא", translit: "kissé", sourceModule: "") }
+            return session.contextBannerText
+        }
+        let start = "\(session.locationLabel) · «trono» → H3678 כִּסֵּא (kissé)"
+        XCTAssertEqual(line(["H3678"]), start)
+        XCTAssertEqual(line(["H3678", "H3678"]), start)
+        XCTAssertEqual(line(["H3678", "H2050", "H3678", "H2050", "H1931", "H5921"]), start + " · H2050, H1931", "two more at the most")
+    }
+
     /// The menus' green dots, which say who has the word, were still those of the one before.
     func test_aWordWithoutANumber_hasItsOwnDots() async throws {
-        let (session, lexicons) = try await reading([("Hija Ana, hija Eva.", twoDaughters)], lexicons: [(first: ["G2364"], last: [])])
+        let (session, lexicons) = try await reading([("Hija Ana, hija, Eva.", twoDaughters)], lexicons: [(first: ["G2364"], last: [])])
         func dot(_ word: String) async throws -> Bool {
             let before = session.lexiconAvailability[lexicons[0]] ?? false
             try tap(word, in: session)

@@ -13,6 +13,7 @@ import Foundation
 /// | private-use letter | Chávez (broken copy), Keil-Delitzsch | `ling\u{F895}ística` → `lingüística` |
 /// | UTF-8 read as Latin-1 | Biblia Latinoamérica 1995 | `1CrÃ³n` → `1Crón` |
 /// | codepage wedge | Swanson, Tuggy, Multiléxico, Pikaza, Biblia Comentada | `tambiιn` → `también` |
+/// | holam printed as yod | the Spanish Strong and the Multiléxicos made from it | `יוים` → `יוֹם` |
 ///
 /// The codepage repair follows the Mac's rule (`text.rs` `repair_codepage_mojibake`, ported
 /// 2026-11-18): one fixed table of letters, the opening `¿ ¡`, capitals stored as Hebrew
@@ -76,6 +77,68 @@ enum ModuleTextRepair {
             if wedges, isRemappableScalar(scalar) { return true }
         }
         return false
+    }
+
+    // MARK: - Holam printed as yod
+
+    /// A raw dictionary entry with the holams of its headword back.
+    ///
+    /// The Spanish Strong (and the Multiléxicos made from it) prints the point holam, U+05B9, as the
+    /// letter yod, U+05D9: `יוים` for יוֹם, `קויל` for קוֹל, one in six of its Hebrew headwords. Such a
+    /// yod stands after a letter that has no vowel, and the pronunciation printed next to the headword
+    /// has an «o» for it. Checked with STRONGes, the same dictionary with its holams (2026-12-23):
+    /// all the headwords that this changes come out as there.
+    static func restoreHolams(in entry: String) -> String {
+        guard entry.contains("05D9") || entry.unicodeScalars.contains("\u{05D9}"),
+              let pattern = CompiledPatterns.regex(
+                  #"((?:&#x05[DE][0-9A-F];|[\x{05D0}-\x{05EA}])(?:&#x05[0-9A-F]{2};|[\x{0590}-\x{05FF}]| )*)(?:<[^>]*>|\s)*<span[^>]*#000080[^>]*>([^<]*)"#
+              ) else { return entry }
+        let whole = entry as NSString, out = NSMutableString(string: entry)
+        for match in pattern.matches(in: entry, range: NSRange(location: 0, length: whole.length)).reversed() {
+            let (headword, sound) = (whole.substring(with: match.range(at: 1)), whole.substring(with: match.range(at: 2)))
+            if let restored = restoreHolams(headword: ESwordText.decodeAllHTMLEntities(headword), pronunciation: ESwordText.decodeAllHTMLEntities(sound)) {
+                out.replaceCharacters(in: match.range(at: 1), with: restored)
+            }
+        }
+        return out as String
+    }
+
+    /// nil where none is missing.
+    static func restoreHolams(headword: String, pronunciation: String) -> String? {
+        let scalars = Array(headword.unicodeScalars)
+        guard !scalars.contains("\u{05B9}") else { return nil }
+        var out = String.UnicodeScalarView(), restored = 0
+        var letter: UnicodeScalar?, hasVowel = false
+        for (i, scalar) in scalars.enumerated() {
+            switch scalar.value {
+            case 0x05D0...0x05EA:
+                let isBare = i + 1 == scalars.count || !(0x0591...0x05C7).contains(scalars[i + 1].value)
+                // (With a vowel of its own it is the holam of a vav that has both: `יְהויָה`, יְהוָֹה.)
+                if scalar == "\u{05D9}", let before = letter, !hasVowel, isBare || before == "\u{05D5}" {
+                    out.append("\u{05B9}")
+                    (restored, hasVowel) = (restored + 1, true)
+                } else {
+                    out.append(scalar)
+                    (letter, hasVowel) = (scalar, false)
+                }
+            case 0x05B0...0x05BB, 0x05C7:
+                out.append(scalar)
+                hasVowel = true
+            case 0x05BC: // a dagesh, or the vowel «u» in a vav
+                out.append(scalar)
+                hasVowel = hasVowel || letter == "\u{05D5}"
+            case 0x05C1, 0x05C2: // which of the two letters a shin is
+                out.append(scalar)
+            default:
+                out.append(scalar)
+                letter = nil
+            }
+        }
+        let sound = pronunciation.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+        guard restored > 0, sound.count(where: { $0 == "o" }) >= restored else { return nil }
+        // The yod of an unpointed word that is spoken («goy») is a letter.
+        guard out.contains("\u{05D9}") || out.contains("\u{05B4}") || !sound.contains(where: { "yi".contains($0) }) else { return nil }
+        return String(out)
     }
 
     // MARK: - Private-use characters

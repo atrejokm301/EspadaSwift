@@ -18,7 +18,8 @@ import GRDB
 final class StrongIndex: @unchecked Sendable {
 
     /// Bump to force a rebuild when the schema or the extraction rule changes.
-    private static let schemaVersion = 1
+    /// 2: numbers printed for another one are filed under the one meant (`StrongSlips`).
+    private static let schemaVersion = 2
 
     private let dbQueue: DatabaseQueue
     private let url: URL
@@ -306,12 +307,15 @@ final class StrongIndex: @unchecked Sendable {
                           let scripture = row["Scripture"] as String?,
                           !scripture.isEmpty else { continue }
 
+                    func meant(_ printed: Substring) -> String? {
+                        StrongResolve.normalizeStrong(String(printed)).map { StrongSlips.corrected($0, book: book, chapter: chapter, verse: verse) }
+                    }
                     var seen = Set<String>()
                     let range = NSRange(scripture.startIndex..., in: scripture)
                     pattern.enumerateMatches(in: scripture, options: [], range: range) { match, _, _ in
                         guard let match, match.numberOfRanges > 1,
                               let r = Range(match.range(at: 1), in: scripture),
-                              let code = StrongResolve.normalizeStrong(String(scripture[r])),
+                              let code = meant(scripture[r]),
                               seen.insert(code).inserted else { return }
                         try? insert.execute(arguments: [code, book, chapter, verse])
                         inserted += 1
@@ -322,7 +326,7 @@ final class StrongIndex: @unchecked Sendable {
                         guard let match, match.numberOfRanges > 2,
                               let wordRange = Range(match.range(at: 1), in: scripture),
                               let codeRange = Range(match.range(at: 2), in: scripture),
-                              let code = StrongResolve.normalizeStrong(String(scripture[codeRange]))
+                              let code = meant(scripture[codeRange])
                         else { return }
                         let form = Self.normalizeScriptForm(
                             String(scripture[wordRange])

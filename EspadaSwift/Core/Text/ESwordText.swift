@@ -116,6 +116,14 @@ enum ESwordText {
         polishStudyPlain(toPlain(decodeModuleField(raw, keepMarkers: false, bibleText: false)))
     }
 
+    /// The text of a dictionary's, a lexicon's or a commentary's entry, on one line.
+    static func studyPlain(_ raw: String) -> String {
+        // (Without grammar codes: `moduleFieldToPlain` takes them out, and what it joins may be one.)
+        stripMorphologyNoise(moduleFieldToPlain(raw))
+            .replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// A section title's text as a heading shows it: the title's own words, without the
     /// Strong numbers a tagged Bible hangs on them («Salmo H4210 de David H1732»).
     static func headingPlain(_ rawTitle: String, rtfCell: Bool = false) -> String {

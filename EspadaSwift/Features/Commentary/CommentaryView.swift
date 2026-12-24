@@ -146,16 +146,17 @@ struct CommentaryView: View {
                             .accessibilityAddTraits(.isHeader)
                         // Tappable Strong numbers + Bible refs inside commentary; a combined
                         // commentary's note is drawn one author at a time, under their title.
-                        StudySectionsText(plain: entry.plain, sections: entry.sections)
+                        if entry.long == nil { StudySectionsText(plain: entry.plain, sections: entry.sections) }
                     }
                     // A card with room inside, as in Léxicos and Diccionarios.
-                    .espadaStudyCard()
-                    .listRowInsets(EspadaShape.studyCardRowInsets)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                    .espadaStudyCardRow(entry.long == nil ? .whole : .top)
+                    if let long = entry.long {
+                        LongEntryRows(entry: long) { session.openStudyLink($0) }
+                    }
                 }
             }
             .listStyle(.plain)
+            .environment(\.defaultMinListRowHeight, 1)
             .scrollContentBackground(.hidden)
             .espadaProMotionScroll()
             .animation(.easeInOut(duration: 0.18), value: themes.bodyFontSize)

@@ -40,7 +40,7 @@ struct RecentVersesMenu: View {
         .accessibilityShowsLargeContentViewer { Label("Versículos recientes", systemImage: "clock.arrow.circlepath") }
         .accessibilityHint("Muestra los últimos 10 versículos visitados")
         // Popover on the Button itself (not nested under GlassEffectContainer).
-        .popover(isPresented: $showList, arrowEdge: arrowEdge) {
+        .steadyPopover(isPresented: $showList, arrowEdge: arrowEdge) {
             RecentVersesListSheet(
                 onSelect: { entry in
                     session.openRecentVerse(entry)

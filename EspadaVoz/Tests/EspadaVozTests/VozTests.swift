@@ -157,22 +157,182 @@ func sending(_ data: Data) -> AsyncThrowingStream<Data, Error> {
     }
 }
 
+/// In the place of the server that has the voice: its files in slices, or a refusal.
+final class FakeServer: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var files: [String: Data] = [:]
+    nonisolated(unsafe) static var status = 200
+    /// Between two slices of a file.
+    nonisolated(unsafe) static var pause = 0.0
+    nonisolated(unsafe) static var asked: [String] = []
+    /// Those asked for that may come over the phone's data.
+    nonisolated(unsafe) static var mayCost: [String] = []
+    /// A file that is not sent before this is true.
+    nonisolated(unsafe) static var held: [String: @Sendable () -> Bool] = [:]
+    /// How many times a file is refused first (403): its address was good for an hour.
+    nonisolated(unsafe) static var refusals: [String: Int] = [:]
+    static let lock = NSLock()
+    private var isStopped = false
+
+    static func start(_ files: [String: Data], status: Int = 200, pause: Double = 0) {
+        lock.withLock { (Self.files, Self.status, Self.pause, asked, mayCost, held, refusals) = (files, status, pause, [], [], [:], [:]) }
+    }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let name = request.url!.lastPathComponent
+        let (data, status, pause, mayGo) = Self.lock.withLock { () -> (Data, Int, Double, (@Sendable () -> Bool)?) in
+            Self.asked.append(name)
+            if request.allowsExpensiveNetworkAccess { Self.mayCost.append(name) }
+            if let left = Self.refusals[name], left > 0 {
+                Self.refusals[name] = left - 1
+                return (Data(), 403, 0, nil)
+            }
+            return (Self.files[name] ?? Data(), Self.status, Self.pause, Self.held[name])
+        }
+        let head = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Length": "\(data.count)"])!
+        client?.urlProtocol(self, didReceive: head, cacheStoragePolicy: .notAllowed)
+        DispatchQueue.global().async { [self] in
+            while let mayGo, !mayGo(), !Self.lock.withLock({ isStopped }) { Thread.sleep(forTimeInterval: 0.005) }
+            for start in stride(from: 0, to: data.count, by: 50_000) {
+                if Self.lock.withLock({ isStopped }) { return }
+                client?.urlProtocol(self, didLoad: data[start..<min(start + 50_000, data.count)])
+                Thread.sleep(forTimeInterval: pause)
+            }
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+    override func stopLoading() { Self.lock.withLock { isStopped = true } }
+}
+
 final class VoiceFilesTests: XCTestCase {
-    func testDownloadIsCheckedAndGoesOn() async throws {
-        let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        let source = base.appending(path: "source/"), target = base.appending(path: "target")
-        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        try Data("bueno".utf8).write(to: source.appending(path: "a"))
-        try Data("malo!".utf8).write(to: source.appending(path: "b"))
-        let good = try VoiceFiles.fingerprint(source.appending(path: "a"))
-        let files = VoiceFiles(folder: target, files: [.init(path: "a", bytes: 5, sha256: good), .init(path: "b", bytes: 5, sha256: good)], source: source)
-        do { try await files.download { _ in }; XCTFail("a wrong file was kept") } catch { XCTAssertEqual(error as? VoiceError, .badModel("b")) }
+    /// Two files of the size given, on a server of their own.
+    private func served(
+        _ sizes: [Int], status: Int = 200, pause: Double = 0, network: VoiceDownload.Network = .init(isOnline: true, costs: false)
+    ) throws -> VoiceFiles {
+        var files: [VoiceFiles.File] = [], data: [String: Data] = [:]
+        for (n, size) in sizes.enumerated() {
+            let part = Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ n) })
+            let copy = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try part.write(to: copy)
+            defer { try? FileManager.default.removeItem(at: copy) }
+            files.append(.init(path: "voz/f\(n)", bytes: Int64(size), sha256: try VoiceFiles.fingerprint(copy)))
+            data["f\(n)"] = part
+        }
+        FakeServer.start(data, status: status, pause: pause)
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return VoiceFiles(folder: folder, files: files, source: URL(string: "https://voz.example/")!, network: { network }) {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [FakeServer.self]
+            return configuration
+        }
+    }
+    private final class Progress: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [Double] = []
+        func add(_ part: Double) { lock.withLock { all.append(part) } }
+        var parts: [Double] { lock.withLock { all } }
+    }
+
+    func testAllFilesComeAtOnce_andItSaysHowFarItIs() async throws {
+        // The system goes on with what it was asked for: a file asked for only after another came
+        // would wait for the reader to open the app again.
+        let files = try served([400_000, 600_000], pause: 0.02), seen = Progress()
+        let running = Task { try await files.download { seen.add($0) } }
+        for _ in 0..<200 where FakeServer.lock.withLock({ FakeServer.asked.count }) < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(FakeServer.lock.withLock { FakeServer.asked.sorted() }, ["f0", "f1"])
+        XCTAssertFalse(files.isReady, "both asked for before either was here")
+        try await running.value
+        XCTAssertTrue(files.isReady)
+        XCTAssertEqual(seen.parts.last, 1)
+        XCTAssertEqual(seen.parts, seen.parts.sorted())
+        XCTAssertTrue(seen.parts.contains { $0 > 0.05 && $0 < 0.95 }, "\(seen.parts)")
+    }
+
+    func testCancelled_itStopsAndCanBeginAgain() async throws {
+        let files = try served([600_000, 900_000], pause: 0.05), seen = Progress()
+        let running = Task { try await files.download { seen.add($0) } }
+        for _ in 0..<400 where (seen.parts.last ?? 0) < 0.1 { try await Task.sleep(for: .milliseconds(5)) }
+        let start = Date()
+        running.cancel()
+        do { try await running.value; XCTFail("went on") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
         XCTAssertFalse(files.isReady)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: target.appending(path: "a").path))
-        try Data("bueno".utf8).write(to: source.appending(path: "b"))
-        try FileManager.default.removeItem(at: source.appending(path: "a"))
+        FakeServer.lock.withLock { FakeServer.pause = 0 }
         try await files.download { _ in }
         XCTAssertTrue(files.isReady)
+        // Nor does one cancelled before it began wait for anything, or ask for a file.
+        try files.remove()
+        FakeServer.lock.withLock { FakeServer.asked = [] }
+        let never = Task {
+            while !Task.isCancelled { await Task.yield() }
+            try await files.download { _ in }
+        }
+        never.cancel()
+        do { try await never.value; XCTFail("went on") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
+        XCTAssertEqual(FakeServer.lock.withLock { FakeServer.asked }, [])
+    }
+
+    func testThePhonesData_onlyWhenTheReaderAskedForItThere() async throws {
+        var files = try served([1_000, 2_000], network: .init(isOnline: true, costs: true))
+        try await files.download { _ in }
+        XCTAssertEqual(FakeServer.lock.withLock { FakeServer.mayCost.sorted() }, ["f0", "f1"], "asked for out of the house")
+        // The app goes on by itself with what was begun: it can wait for the Wi-Fi.
+        files = try served([1_000, 2_000], network: .init(isOnline: true, costs: true))
+        try await files.download(asked: false) { _ in }
+        XCTAssertEqual(FakeServer.lock.withLock { FakeServer.mayCost }, [])
+        // Begun at home, it may still be going on when the reader leaves.
+        files = try served([1_000, 2_000])
+        try await files.download { _ in }
+        XCTAssertEqual(FakeServer.lock.withLock { FakeServer.mayCost }, [])
+    }
+
+    func testWithoutConnection_itIsSaidAtOnce() async throws {
+        let files = try served([1_000], network: .init(isOnline: false, costs: false))
+        do { try await files.download { _ in }; XCTFail("from where?") } catch { XCTAssertEqual(error as? VoiceError, .offline) }
+        XCTAssertEqual(FakeServer.lock.withLock { FakeServer.asked }, [])
+        // Not of one that was begun before: it can have come whole while the app was closed, and the
+        // system tells it only a moment later. Otherwise it waits for a connection.
+        try await files.download(asked: false) { _ in }
+        XCTAssertTrue(files.isReady)
+    }
+
+    func testAnAddressThatWasGoodForAnHour_isAskedForAgain() async throws {
+        var files = try served([1_000, 2_000])
+        FakeServer.lock.withLock { FakeServer.refusals = ["f1": 2] }
+        try await files.download { _ in }
+        XCTAssertTrue(files.isReady)
+        XCTAssertEqual(FakeServer.lock.withLock { FakeServer.asked.sorted() }, ["f0", "f1", "f1", "f1"])
+        // But not for ever.
+        files = try served([1_000, 2_000])
+        FakeServer.lock.withLock { FakeServer.refusals = ["f1": 9] }
+        do { try await files.download { _ in }; XCTFail("from where?") } catch { XCTAssertEqual(error as? VoiceError, .service(403)) }
+        XCTAssertEqual(FakeServer.lock.withLock { FakeServer.asked.filter { $0 == "f1" }.count }, 3)
+    }
+
+    func testARefusalIsSaid_andLeavesNothing() async throws {
+        let files = try served([1_000, 2_000], status: 503)
+        do { try await files.download { _ in }; XCTFail("kept what the server answered") } catch { XCTAssertEqual(error as? VoiceError, .service(503)) }
+        XCTAssertFalse(files.isReady)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: files.folder.appending(path: "voz/f0").path))
+    }
+
+    func testDownloadIsCheckedAndGoesOn() async throws {
+        let files = try served([1_000, 2_000]), first = files.folder.appending(path: "voz/f0").path
+        // The second one comes once the first is in its place, and is not what it should be.
+        FakeServer.lock.withLock {
+            FakeServer.files["f1"] = Data(count: 2_000)
+            FakeServer.held["f1"] = { FileManager.default.fileExists(atPath: first) }
+        }
+        do { try await files.download { _ in }; XCTFail("a wrong file was kept") } catch { XCTAssertEqual(error as? VoiceError, .badModel("voz/f1")) }
+        XCTAssertFalse(files.isReady)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: first))
+        // Again: only what is missing.
+        let right = Data((0..<2_000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 1) })
+        FakeServer.lock.withLock { FakeServer.files["f1"] = right; FakeServer.asked = [] }
+        try await files.download { _ in }
+        XCTAssertTrue(files.isReady)
+        XCTAssertEqual(FakeServer.lock.withLock { FakeServer.asked }, ["f1"])
         try files.remove()
         XCTAssertFalse(files.isReady)
     }
@@ -183,7 +343,9 @@ final class VoiceFilesTests: XCTestCase {
         var speed = 1.0
         var interrupted: (@MainActor () -> Void)?
         var interruptionEnded: (@MainActor () -> Void)?
+        var unplugged: (@MainActor () -> Void)?
         var lost: (@MainActor () -> Void)?
+        var isAloud = true
         var closed = 0
         var queue: [@MainActor () -> Void] = []
         var running = false
@@ -323,6 +485,50 @@ final class VoiceFilesTests: XCTestCase {
         XCTAssertEqual(reader.verse, 2); XCTAssertEqual(reader.state, .playing)
         let asked = await maker.asked.count
         XCTAssertEqual(asked, 4, "nothing is paid for twice")
+    }
+    /// Headphones off, then a call that ends: it used to go on by itself, through the speaker.
+    func testHeadphonesTakenOff_onlyTheReaderGoesOn() async {
+        let out = FakeOutput(), reader = ReadAloud(output: out)
+        reader.read(verses, from: 1, with: FakeMaker())
+        await until("made") { out.queue.count == 3 }
+        out.unplugged?()
+        XCTAssertEqual(reader.state, .paused); XCTAssertFalse(out.running)
+        out.interrupted?(); out.interruptionEnded?()
+        XCTAssertEqual(reader.state, .paused, "a call that came later")
+        reader.resume()
+        XCTAssertEqual(reader.state, .playing)
+        out.interrupted?(); out.unplugged?(); out.interruptionEnded?()
+        XCTAssertEqual(reader.state, .paused, "taken off during the call")
+        XCTAssertFalse(out.running)
+        out.interruptionEnded?()
+        XCTAssertEqual(reader.state, .paused)
+        reader.resume()
+        out.isAloud = false
+        out.interrupted?(); out.unplugged?(); out.interruptionEnded?()
+        XCTAssertEqual(reader.state, .playing, "the call took them, and they are back")
+        out.isAloud = true
+        out.interrupted?(); out.interruptionEnded?()
+        XCTAssertEqual(reader.state, .playing, "a call alone goes on by itself, as before")
+    }
+    func testTheSpeakerTellsHeadphonesFromACall() {
+        let out = SpeakerOutput()
+        var heard: [String] = []
+        out.interrupted = { heard.append("call") }
+        out.interruptionEnded = { heard.append("over") }
+        out.unplugged = { heard.append("off") }
+        func say(_ name: Notification.Name, _ info: [String: UInt]) {
+            NotificationCenter.default.post(name: name, object: nil, userInfo: info)
+        }
+        let began = AVAudioSession.InterruptionType.began.rawValue, ended = AVAudioSession.InterruptionType.ended.rawValue
+        say(AVAudioSession.interruptionNotification, [AVAudioSessionInterruptionTypeKey: began])
+        say(AVAudioSession.interruptionNotification, [AVAudioSessionInterruptionTypeKey: ended, AVAudioSessionInterruptionOptionKey: AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+        say(AVAudioSession.interruptionNotification, [
+            AVAudioSessionInterruptionTypeKey: began,
+            AVAudioSessionInterruptionReasonKey: AVAudioSession.InterruptionReason.routeDisconnected.rawValue
+        ])
+        say(AVAudioSession.routeChangeNotification, [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        say(AVAudioSession.routeChangeNotification, [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue])
+        XCTAssertEqual(heard, ["call", "over", "off", "off"])
     }
     /// Gives a verse in three parts, each when it is let.
     actor SlowMaker: SpeechMaker {

@@ -36,6 +36,8 @@ public struct SpokenVerse: Sendable, Equatable {
     @ObservationIgnored private var round = 0
     /// Paused by a call, not by the reader: it goes on by itself when the call ends.
     @ObservationIgnored private var heldByCall = false
+    /// The headphones went during that call: taken off, or taken by the call and back after it.
+    @ObservationIgnored private var unpluggedInCall = false
     /// The next chapter is on its way: the verses at hand have all been heard.
     @ObservationIgnored private var goingOn = false
     /// What waited to be heard was lost while paused.
@@ -56,8 +58,16 @@ public struct SpokenVerse: Sendable, Equatable {
             guard let self, self.state == .playing || self.state == .preparing else { return }
             self.pause()
             self.heldByCall = true
+            self.unpluggedInCall = false
         }
-        output.interruptionEnded = { [weak self] in if self?.heldByCall == true { self?.resume() } }
+        output.interruptionEnded = { [weak self] in
+            guard let self, self.heldByCall else { return }
+            if self.unpluggedInCall, self.output.isAloud { self.heldByCall = false } else { self.resume() }
+        }
+        output.unplugged = { [weak self] in
+            guard let self else { return }
+            if self.heldByCall { self.unpluggedInCall = true } else { self.pause() }
+        }
         output.lost = { [weak self] in
             guard let self, self.state != .idle, !self.goingOn else { return }
             if self.state == .paused { self.mustRestart = true } else { self.start(at: self.index) }

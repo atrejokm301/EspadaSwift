@@ -108,7 +108,7 @@ struct StudyPeekView: View {
                             .foregroundStyle(themes.theme.primaryText)
                         Divider().overlay(themes.theme.hairline)
                         // Nested links inside the popup definition
-                        LinkableStudyText(plain: entry.plain, onLink: onLink)
+                        LinkableEntryText(plain: entry.plain, long: entry.long, onLink: onLink)
                     } else {
                         Text("No hay entrada de léxico para \(code) con el módulo actual. Elija un léxico Strong en el menú (punto verde).")
                             .font(themes.bodyFont)

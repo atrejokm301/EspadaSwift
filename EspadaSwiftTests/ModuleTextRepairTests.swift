@@ -293,4 +293,36 @@ final class ModuleTextRepairTests: XCTestCase {
         XCTAssertFalse(plain.unicodeScalars.contains { $0.value >= 0xE000 && $0.value <= 0xF8FF }, plain)
         XCTAssertTrue(plain.contains("sanctificólo"), plain)
     }
+
+    // MARK: - Holam printed as yod
+
+    /// An entry built like those of the Spanish Strong, with a meaning of our own.
+    private func entry(_ headword: String, _ sound: String) -> String {
+        #"<p><span style="color:#800080;">\#(headword)</span></p><p><span style="color:#000080;font-weight:bold;">\#(sound)</span></p><p>una palabra.</p>"#
+    }
+
+    func testAHolamPrintedAsYodComesBack() {
+        for (printed, sound, word) in [
+            ("יוים", "yom", "יוֹם"), ("קויל", "col", "קוֹל"), ("כּיל", "kol", "כֹּל"), ("אֲדינָי", "Adonai", "אֲדֹנָי"),
+            ("יְהויָה", "Yejov&aacute;", "יְהוָֹה"), ("יְהויָה שָׁלוים", "Yejov&aacute; Shal&oacute;m", "יְהוָֹה שָׁלוֹם"), // and one of a vav with a vowel of its own
+        ] {
+            XCTAssertEqual(ModuleTextRepair.restoreHolams(in: entry(printed, sound)), entry(word, sound))
+        }
+        let stored = "יוים".unicodeScalars.map { String(format: "&#x%04X;", $0.value) }.joined()
+        XCTAssertEqual(ModuleTextRepair.restoreHolams(in: entry(stored, "yom")), entry("יוֹם", "yom"), "as the module writes it")
+        XCTAssertEqual(LexiconArticle.parse(entry(stored, "yom")).lemma, "יוֹם")
+    }
+
+    func testAYodThatIsALetterStays() {
+        for (word, sound) in [("בַּיִת", "báyit"), ("שִׁיר", "shir"), ("עָלָיו", "alav o"), ("אֱהי", "eji"), ("גוי", "goy"), ("יוֹם", "yom")] {
+            XCTAssertEqual(ModuleTextRepair.restoreHolams(in: entry(word, sound)), entry(word, sound), sound)
+        }
+        XCTAssertEqual(ModuleTextRepair.restoreHolams(headword: "גּויי", pronunciation: "goi"), "גּוֹי", "one of each")
+    }
+
+    func testAHebrewWordWithoutItsPronunciationStaysAsItIs() {
+        for text in ["<p>יוים</p><p>yom</p>", "יוים", entry("יוים", "día"), entry("λόγος", "logos"), ""] {
+            XCTAssertEqual(ModuleTextRepair.restoreHolams(in: text), text)
+        }
+    }
 }

@@ -274,8 +274,21 @@ extension View {
 
     /// One study entry (a dictionary article, a commentary note, a lexicon entry): a rounded
     /// card with the reading padding inside, as the Léxico's.
-    func espadaStudyCard() -> some View {
-        modifier(EspadaStudyCardModifier())
+    /// `part`: of the card of an entry too long for one row (`LongEntryRows`); nil: no card.
+    func espadaStudyCard(_ part: StudyCardPart? = .whole) -> some View {
+        modifier(EspadaStudyCardModifier(part: part))
+    }
+
+    /// The same as a row of a list.
+    func espadaStudyCardRow(_ part: StudyCardPart? = .whole) -> some View {
+        let room = EspadaShape.studyCardRowInsets
+        return espadaStudyCard(part)
+            .listRowInsets(EdgeInsets(
+                top: part?.begins == true ? room.top : 0, leading: room.leading,
+                bottom: part?.ends == true ? room.bottom : 0, trailing: room.trailing
+            ))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
     }
 
     /// Control chips on a glass chrome bar.
@@ -365,21 +378,46 @@ private struct EspadaSearchFieldCapsuleModifier: ViewModifier {
     }
 }
 
+/// What a row draws of a study card that takes several.
+enum StudyCardPart {
+    case whole, top, middle, bottom
+
+    var begins: Bool { self == .whole || self == .top }
+    var ends: Bool { self == .whole || self == .bottom }
+}
+
 private struct EspadaStudyCardModifier: ViewModifier {
     @Environment(ThemeManager.self) private var themes
+    let part: StudyCardPart?
 
     func body(content: Content) -> some View {
-        content
-            .padding(ReadingMetrics.cardPadding(fontSize: themes.bodyFontSize))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
-                    .fill(themes.theme.card)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
-                    .strokeBorder(themes.theme.hairline, lineWidth: 1)
-            )
+        if let part {
+            let room = ReadingMetrics.cardPadding(fontSize: themes.bodyFontSize)
+            // (Under a heading, what stands between it and its text in a whole card.)
+            let bottom = part.ends ? room : part == .top ? 8 : 0
+            content
+                .padding(EdgeInsets(top: part.begins ? room : 0, leading: room, bottom: bottom, trailing: room))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background { card(part) }
+        } else {
+            content.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// The card goes on past the edge it shares with the next row, and is cut a point after it, so
+    /// that no line shows between the two.
+    @ViewBuilder
+    private func card(_ part: StudyCardPart) -> some View {
+        let shape = RoundedRectangle(cornerRadius: EspadaShape.panelCorner, style: .continuous)
+        let card = shape.fill(themes.theme.card).strokeBorder(themes.theme.hairline, lineWidth: 1)
+        if part == .whole {
+            card
+        } else {
+            card
+                .padding(.top, part.begins ? 0 : -2 * EspadaShape.panelCorner)
+                .padding(.bottom, part.ends ? 0 : -2 * EspadaShape.panelCorner)
+                .clipShape(Rectangle().inset(by: -1))
+        }
     }
 }
 

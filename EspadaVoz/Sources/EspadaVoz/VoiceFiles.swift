@@ -21,14 +21,29 @@ public struct VoiceFiles: Sendable {
     public let folder: URL
     let files: [File]
     let source: URL
+    let configuration: @Sendable () -> URLSessionConfiguration
+    let network: @Sendable () async -> VoiceDownload.Network
 
     public init(folder: URL, files: [File] = Self.zonos) {
-        self.init(folder: folder, files: files, source: Self.source)
+        self.init(folder: folder, files: files, source: Self.source) {
+            let system = URLSessionConfiguration.background(withIdentifier: "\(Bundle.main.bundleIdentifier ?? "espada").voz")
+            // The reader waits for it: not when the system finds it best.
+            system.isDiscretionary = false
+            // What came is put in its place the next time the app is used: no need to wake it.
+            system.sessionSendsLaunchEvents = false
+            return system
+        }
     }
-    init(folder: URL, files: [File], source: URL) {
+    init(
+        folder: URL, files: [File], source: URL,
+        network: @escaping @Sendable () async -> VoiceDownload.Network = { await .now() },
+        configuration: @escaping @Sendable () -> URLSessionConfiguration
+    ) {
         self.folder = folder
         self.files = files
         self.source = source
+        self.configuration = configuration
+        self.network = network
     }
 
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
@@ -36,7 +51,7 @@ public struct VoiceFiles: Sendable {
     /// Every file is here and whole. Each was checked against its fingerprint when it arrived.
     public var isReady: Bool { files.allSatisfy(isHere) }
 
-    private func isHere(_ file: File) -> Bool {
+    func isHere(_ file: File) -> Bool {
         let size = try? FileManager.default.attributesOfItem(atPath: folder.appending(path: file.path).path)[.size] as? Int64
         return size == file.bytes
     }
@@ -46,39 +61,25 @@ public struct VoiceFiles: Sendable {
         try FileManager.default.removeItem(at: folder)
     }
 
-    /// Brings whatever is missing; a download cut short goes on from the files it already has.
-    public func download(progress: @escaping @Sendable (Double) -> Void) async throws {
+    /// Brings whatever is missing, and joins what is already on its way (`VoiceDownload`).
+    /// `asked`: the reader just asked for it, rather than the app going on by itself.
+    public func download(asked: Bool = true, progress: @escaping @Sendable (Double) -> Void) async throws {
         var folder = folder
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // It can be fetched again, so it has no place in the backup.
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try folder.setResourceValues(values)
+        if !isReady { try await VoiceDownload(self, asked: asked, report: progress).run() }
+    }
 
-        let total = Double(totalBytes)
-        var done = files.filter(isHere).reduce(Int64(0)) { $0 + $1.bytes }
-        progress(Double(done) / total)
-        for file in files where !isHere(file) {
-            try Task.checkCancellation()
-            let before = done
-            let watcher = DownloadWatcher { progress(Double(before + min($0, file.bytes)) / total) }
-            let temporary: URL, response: URLResponse
-            do {
-                (temporary, response) = try await URLSession.shared.download(from: source.appending(path: file.path), delegate: watcher)
-            } catch let error as URLError {
-                if error.code == .cancelled { throw CancellationError() }
-                throw VoiceError.offline
-            }
-            defer { try? FileManager.default.removeItem(at: temporary) }
-            if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw VoiceError.service(http.statusCode) }
-            guard try Self.fingerprint(temporary) == file.sha256 else { throw VoiceError.badModel(file.path) }
-            let target = folder.appending(path: file.path)
-            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? FileManager.default.removeItem(at: target)
-            try FileManager.default.moveItem(at: temporary, to: target)
-            done += file.bytes
-            progress(Double(done) / total)
-        }
+    /// Puts a file that came in its place, if it is the right one.
+    func keep(_ arrived: URL, as file: File) throws {
+        guard try Self.fingerprint(arrived) == file.sha256 else { throw VoiceError.badModel(file.path) }
+        let target = folder.appending(path: file.path)
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: target)
+        try FileManager.default.moveItem(at: arrived, to: target)
     }
 
     static func fingerprint(_ url: URL) throws -> String {
@@ -92,12 +93,4 @@ public struct VoiceFiles: Sendable {
         }) {}
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
-}
-
-private final class DownloadWatcher: NSObject, URLSessionDownloadDelegate {
-    let wrote: @Sendable (Int64) -> Void
-    init(_ wrote: @escaping @Sendable (Int64) -> Void) { self.wrote = wrote }
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData: Int64,
-                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) { wrote(totalBytesWritten) }
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
 }

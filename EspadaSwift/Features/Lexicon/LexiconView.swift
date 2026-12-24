@@ -316,7 +316,7 @@ struct LexiconView: View {
     /// «Volver a «amó» · G25»: back to the entry of the tap (or of the typed code).
     private var backTitle: String {
         let code = session.lexiconStrongForSearchBar
-        if let w = session.selectedWord, !w.isEmpty, StrongResolve.isPlausibleSpanishGloss(w) {
+        if let w = session.wordLink?.phrase ?? session.selectedWord, !w.isEmpty, StrongResolve.isPlausibleSpanishGloss(w) {
             return code.map { "Volver a «\(w)» · \($0)" } ?? "Volver a «\(w)»"
         }
         if let code {
@@ -327,6 +327,7 @@ struct LexiconView: View {
 
     /// A topic opened from the index: its lemma, transliteration and definition, in the same
     /// card style as the entry of a tap (links inside open as usual).
+    @ViewBuilder
     private func browsedEntryCard(_ entry: DictEntry) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -336,6 +337,7 @@ struct LexiconView: View {
                         : themes.headlineFont)
                     .foregroundStyle(themes.theme.accentInk)
                     .textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
                 if !entry.originalScript.isEmpty, entry.originalScript != entry.topic {
                     Text(entry.originalScript)
                         .font(BiblicalScriptFont.body(size: themes.bodyFontSize + 6))
@@ -358,7 +360,9 @@ struct LexiconView: View {
                 StrongRenderingsRow(code: code, currentLexiconPath: session.activeLexiconPath)
             }
             Divider().overlay(themes.theme.hairline)
-            if entry.sections.isEmpty {
+            if entry.long != nil {
+                EmptyView() // in rows of its own, below
+            } else if entry.sections.isEmpty {
                 LinkableStudyText(plain: entry.plain) { link in
                     session.openStudyLink(link)
                 }
@@ -382,10 +386,10 @@ struct LexiconView: View {
                 }
             }
         }
-        .espadaStudyCard()
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .listRowInsets(EspadaShape.studyCardRowInsets)
+        .espadaStudyCardRow(entry.long == nil ? .whole : .top)
+        if let long = entry.long {
+            LongEntryRows(entry: long) { session.openStudyLink($0) }
+        }
     }
 
     @ViewBuilder
@@ -409,6 +413,23 @@ struct LexiconView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let entry = session.lexiconEntry, let long = entry.long {
+            List {
+                VStack(alignment: .leading, spacing: 14) {
+                    spanishWordCard(ctx: session.lexiconStudyContext, topic: entry.topic)
+                    Divider().overlay(themes.theme.hairline)
+                    if !long.hasTitles { definitionLabel }
+                }
+                .espadaStudyCardRow(.top)
+                LongEntryRows(entry: long) { session.openStudyLink($0) }
+            }
+            .listStyle(.plain)
+            .environment(\.defaultMinListRowHeight, 1)
+            .scrollContentBackground(.hidden)
+            // With the row's own, the 12 pt over the card of any other entry.
+            .contentMargins(.top, 8, for: .scrollContent)
+            .animation(.easeInOut(duration: 0.18), value: themes.bodyFontSize)
+            .espadaProMotionScroll()
         } else if let entry = session.lexiconEntry {
             let ctx = session.lexiconStudyContext
             ScrollView {
@@ -420,9 +441,7 @@ struct LexiconView: View {
 
                     if entry.sections.isEmpty {
                         // Definition from the lexicon module
-                        Text("DEFINICIÓN")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(themes.theme.secondaryText)
+                        definitionLabel
 
                         LinkableStudyText(plain: entry.plain) { link in
                             session.openStudyLink(link)
@@ -465,6 +484,12 @@ struct LexiconView: View {
         }
     }
 
+    private var definitionLabel: some View {
+        Text("DEFINICIÓN")
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(themes.theme.secondaryText)
+    }
+
     /// Publisher-marked RV1960 glosses of the article in use, straight from its gloss run.
     @ViewBuilder
     private var articleGlossChips: some View {
@@ -481,7 +506,10 @@ struct LexiconView: View {
     /// Card: bookmark + original (left) + Spanish (right) + Strong — no guillemets «».
     @ViewBuilder
     private func spanishWordCard(ctx: LexiconStudyContext, topic: String) -> some View {
-        let spanish = ctx.spanishWord
+        // One without a number stands with the word it goes with: «la tarde» for עֶרֶב.
+        let link = session.wordLink
+        let spanish = link?.phrase
+            ?? ctx.spanishWord
             ?? session.selectedWord
             ?? session.strongHits.first(where: { StrongResolve.isPlausibleSpanishGloss($0.spanish) })?.spanish
         let strong = ctx.strongCode
@@ -505,6 +533,7 @@ struct LexiconView: View {
         }()
         // Pronunciation for **every** lexicon module (not only Multilexico)
         let translit: String = {
+            if let sound = strong.flatMap(HebrewParticle.sound) { return sound }
             if let t = session.strongHits.map(\.translit).first(where: {
                 StrongResolve.isPlausibleTranslitToken($0)
             }) {
@@ -538,8 +567,8 @@ struct LexiconView: View {
             return "ORIGINAL"
         }()
 
-        // Size headline fonts from the longer of the two surface forms
-        let maxChars = max(spanish?.count ?? 0, greek.count, 4)
+        // Size headline fonts from the longer of the two surface forms (a phrase wraps)
+        let maxChars = max(spanish?.split(separator: " ").map(\.count).max() ?? 0, greek.count, 4)
         let headlineSize = min(
             max(22, themes.bodyFontSize + 8),
             max(18, CGFloat(34 - max(0, maxChars - 8)))
@@ -624,7 +653,7 @@ struct LexiconView: View {
                             .foregroundStyle(themes.theme.primaryText)
                             .wholeWord(es)
                             .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(idealWidth: ColumnsOrStack.ideal(ofPhrase: es, size: headlineSize), maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     } else {
                         Text("—")
@@ -635,10 +664,18 @@ struct LexiconView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
+            if let link {
+                // (Never larger than the words it is about.)
+                Text(link.sentence)
+                    .font(BibleFont.body(size: min(headlineSize - 4, max(11, themes.bodyFontSize - 5)), family: themes.readingFontFamily))
+                    .foregroundStyle(themes.theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             // Strong code, with the concordance link on the same line — it is a property
             // of the code, and keeping it here costs no extra vertical space.
             if let s = strong, !s.isEmpty {
-                HStack(alignment: .lastTextBaseline, spacing: 10) {
+                EndsOrStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("STRONG")
                             .font(.caption2.weight(.bold))
@@ -646,8 +683,8 @@ struct LexiconView: View {
                         Text(s)
                             .font(themes.titleFont.weight(.semibold))
                             .foregroundStyle(themes.theme.accentInk)
+                            .lineLimit(1)
                     }
-                    Spacer(minLength: 4)
                     concordanceSection
                 }
             }
@@ -744,7 +781,7 @@ extension LexiconView {
             .buttonStyle(.plain)
             .accessibilityLabel("Aparece en \(session.concordanceTotal) versículos")
             .accessibilityHint("Muestra todos los pasajes que usan este número Strong")
-            .popover(isPresented: $showConcordanceBeside, arrowEdge: .top) {
+            .steadyPopover(isPresented: $showConcordanceBeside, arrowEdge: .top) {
                 ConcordanceSheet(code: session.strongCode ?? "")
                     .presentationCompactAdaptation(.sheet)
             }

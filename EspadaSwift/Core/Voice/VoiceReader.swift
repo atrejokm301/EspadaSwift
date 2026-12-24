@@ -305,24 +305,34 @@ final class VoiceReader {
         keys.remove(service)
     }
 
-    func downloadOfflineVoice() {
+    func downloadOfflineVoice(asked: Bool = true) {
         guard downloading == nil else { return }
         download = 0
         downloadProblem = nil
+        defaults.set(true, forKey: Self.isComing)
         downloading = Task { [files] in
             do {
-                try await files.download { part in
+                try await files.download(asked: asked) { part in
                     Task { @MainActor [weak self] in if self?.download != nil { self?.download = part } }
                 }
             } catch is CancellationError {
+            } catch VoiceError.offline {
+                downloadProblem = "Sin conexión a internet: no se pudo descargar la voz."
             } catch {
                 downloadProblem = (error as? VoiceError)?.message ?? "No se pudo descargar la voz."
             }
             download = nil
             downloading = nil
             offlineReady = files.isReady
+            defaults.removeObject(forKey: Self.isComing)
         }
     }
+
+    /// The voice was on its way when the app was closed: the system went on with it.
+    func goOnWithDownload() {
+        if defaults.bool(forKey: Self.isComing) { downloadOfflineVoice(asked: false) }
+    }
+    private static let isComing = "voz.descargando"
 
     func cancelDownload() { downloading?.cancel() }
 

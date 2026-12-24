@@ -119,7 +119,7 @@ struct BibleView: View {
                     }
                     .accessibilityLabel("Temas")
                     // iPad and the Duo's inner display: popover from the palette; iPhone: falls back to sheet
-                    .popover(isPresented: $showThemePicker, arrowEdge: .top) {
+                    .steadyPopover(isPresented: $showThemePicker, arrowEdge: .top) {
                         ThemePickerView(closesForReadingView: bookLayoutAvailable)
                             .espadaThemePopoverFrame(wide: usePadChrome)
                             .presentationCompactAdaptation(.sheet)
@@ -181,7 +181,7 @@ struct BibleView: View {
                 versePanel(held)
             }
             .coordinateSpace(.named(HeldVerse.space))
-            .popover(item: $heldVerse, attachmentAnchor: .rect(.rect(panelPlace.anchor)), arrowEdge: panelPlace.edge) { held in
+            .steadyPopover(item: $heldVerse, attachmentAnchor: .rect(.rect(panelPlace.anchor)), arrowEdge: panelPlace.edge) { held in
                 versePanel(held)
                     .presentationCompactAdaptation(.sheet)
             }

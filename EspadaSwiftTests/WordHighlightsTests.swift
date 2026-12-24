@@ -99,6 +99,31 @@ final class WordHighlightsTests: XCTestCase {
         XCTAssertEqual(WordHighlights.colors(of: mark([1], .yellow, "luz Eva Ana"), on: words("luz Eva Eva Ana")), [1: .yellow], "the one beside the word before")
     }
 
+    func test_inATextAsLongAsAChapter_whatStandsInTheSameOrderIsFound_andNothingTakesTooLong() {
+        let long = (0..<600).map { "p\($0)" }
+        // The first three words stand at the end there: in a verse they are found.
+        func moved(_ words: [String]) -> [String] { Array(words.dropFirst(3) + words.prefix(3)) }
+        let verse = Array(long.prefix(30))
+        XCTAssertEqual(WordHighlights.pairs(verse, moved(verse)).count, 30)
+        let pairs = WordHighlights.pairs(long, moved(long))
+        XCTAssertEqual(pairs.count, 597)
+        XCTAssertEqual([pairs[0], pairs[3], pairs[599]], [nil, 0, 596])
+        // And one no Bible has is left alone.
+        XCTAssertEqual(WordHighlights.pairs((0..<3_200).map { "p\($0)" }, (0..<3_200).map { "p\($0)" }), [:])
+    }
+
+    /// An interlinear has whole phrases where a Bible has words. What was found for the words is
+    /// remembered: given for the phrases too, it named a sixth one of two, and the tap crashed.
+    func test_aTextInPhrases_isNotTakenForTheSameTextInWords() {
+        let verse = words("Aquella tarde volvió la hija menor del molino"), phrases = ["la hija", "menor", "del molino"]
+        XCTAssertEqual(WordHighlights.pairs(verse, words("la hija menor del molino")), [3: 0, 4: 1, 5: 2, 6: 3, 7: 4])
+        XCTAssertEqual(WordHighlights.pairs(verse, phrases), [5: 1])
+        XCTAssertEqual(WordHighlights.pairs(phrases, verse), [1: 5])
+        // Nor is where one text ends and the other begins.
+        XCTAssertEqual(WordHighlights.pairs(["molino", "alto"], ["molino"]), [0: 0])
+        XCTAssertEqual(WordHighlights.pairs(["molino"], ["alto", "molino"]), [0: 1])
+    }
+
     func test_whereTwoMarksMeetOnAWord_theOneMadeInThatBibleShows_andBothGoWithIt() {
         // «la» of «la casa» is not shown in the other Bible, so it could be marked there by itself.
         let one = "Vio la casa.", other = "Vio la tienda."

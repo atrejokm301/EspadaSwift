@@ -157,11 +157,14 @@ struct StudyEntry: Identifiable, Hashable, Sendable {
     /// True when the module's section titles were already learned when this note was read
     /// (whether or not it has any): a note read before that is read again when they arrive.
     let titlesWereKnown: Bool
+    /// The whole note in pieces, when it is too long to draw in one go; drawn instead of the rest.
+    let long: LongEntry?
 
     init(
         scope: String, label: String, plain: String, html: String,
         sections: [LexiconArticle.Section] = [],
-        titlesWereKnown: Bool = false
+        titlesWereKnown: Bool = false,
+        long: LongEntry? = nil
     ) {
         self.id = "\(scope)-\(label)-\(plain.hashValue)"
         self.scope = scope
@@ -170,6 +173,7 @@ struct StudyEntry: Identifiable, Hashable, Sendable {
         self.html = html
         self.sections = sections
         self.titlesWereKnown = titlesWereKnown
+        self.long = long
     }
 }
 
@@ -194,6 +198,8 @@ struct DictEntry: Identifiable, Hashable, Sendable {
     let titlesWereKnown: Bool
     /// Other Strong codes this article cross-references.
     let strongRefs: [String]
+    /// The whole entry in pieces, when it is too long to draw in one go; drawn instead of the rest.
+    let long: LongEntry?
     /// Set when the Strong bridge found this concept article through the tapped word's Strong
     /// code (amó → AMAR by G25), shown as «relacionado · G25».
     var relatedStrong: String?
@@ -208,7 +214,8 @@ struct DictEntry: Identifiable, Hashable, Sendable {
         sections: [LexiconArticle.Section] = [],
         sectionsCoverEntry: Bool = false,
         titlesWereKnown: Bool = false,
-        strongRefs: [String] = []
+        strongRefs: [String] = [],
+        long: LongEntry? = nil
     ) {
         self.topic = topic
         self.plain = plain
@@ -220,6 +227,7 @@ struct DictEntry: Identifiable, Hashable, Sendable {
         self.sectionsCoverEntry = sectionsCoverEntry
         self.titlesWereKnown = titlesWereKnown
         self.strongRefs = strongRefs
+        self.long = long
     }
 }
 

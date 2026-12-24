@@ -1741,6 +1741,60 @@ final class BookSpreadRenderTests: XCTestCase {
         }
     }
 
+    func test_everyTool_opensRightAfterAPanelWentAway_itsOwnOrAnothers() throws {
+        // Asked for while the last one was still going away, a popover was lost: «Escuchar» first
+        // (2026-12-23), and all of these were asked for in the same way.
+        guard let wasAutomated = Self.setAccessibilityAutomation(true) else {
+            throw XCTSkip("no accessibility automation switch on this system")
+        }
+        defer { Self.setAccessibilityAutomation(wasAutomated) }
+        try keepingSettings {
+            try withReadingSettings(.pastelRose, fontSize: 18, family: .inter) { themes in
+                // (Where these two come as a plain sheet, they were never lost.)
+                let narrow = ["Elegir libro: Mateo", "Elegir versículo: 1", "Versículos recientes", "Temas"]
+                for (wide, tools) in [(false, narrow), (true, narrow + ["Referencias cruzadas", "Biblia: "])] {
+                    let what = wide ? "beside its button" : "as a sheet"
+                    UserDefaults.standard.set(wide, forKey: BookLayoutPolicy.enabledKey)
+                    let posture = Posture(wide: wide)
+                    posture.sideways = wide
+                    let screen = try hostBibleScreen(
+                        Self.placeholderChapter(verses: 40, words: 6...12), themes: themes, posture: posture,
+                        size: wide ? Self.innerDisplayOpen : CGSize(width: 466, height: 678))
+                    defer { close(screen.window) }
+                    let window = screen.window
+                    window.traitOverrides.horizontalSizeClass = wide ? .regular : .compact
+                    window.makeKeyAndVisible()
+                    spin(seconds: 6) { button("Versículos recientes", in: window) != nil }
+                    spin(seconds: 1)
+                    var panel: UIViewController? { window.rootViewController?.presentedViewController }
+                    var isOpen: Bool { panel.map { !$0.isBeingDismissed } ?? false }
+                    @MainActor func ask(_ tool: String) throws {
+                        let found = Self.accessibilityNodes(in: window).first {
+                            $0.accessibilityTraits.contains(.button) && ($0.accessibilityLabel == tool || tool.hasSuffix(" ") && $0.accessibilityLabel?.hasPrefix(tool) == true)
+                        }
+                        XCTAssertTrue(try XCTUnwrap(found, "\(tool), \(what)").accessibilityActivate())
+                    }
+                    for tool in tools {
+                        // (From the second one on, while the panel of the tool before is still going away.)
+                        try ask(tool)
+                        spin(seconds: 4) { isOpen && button("Cerrar", in: window) != nil }
+                        XCTAssertTrue(isOpen, "\(tool), \(what): it opens")
+                        spin(seconds: 0.6)
+                        XCTAssertTrue(try XCTUnwrap(button("Cerrar", in: window), "\(tool), \(what)").accessibilityActivate())
+                        spin(seconds: 0.2)
+                        try ask(tool)
+                        spin(seconds: 1.1)
+                        spin(seconds: 1.5) { isOpen }
+                        XCTAssertTrue(isOpen, "\(tool), \(what): and again, asked for while it was going away")
+                        if let again = button("Cerrar", in: window) { XCTAssertTrue(again.accessibilityActivate()) }
+                        spin(seconds: 0.2)
+                    }
+                    spin(seconds: 3) { panel == nil }
+                }
+            }
+        }
+    }
+
     /// Every other panel of the app, each with more in it than fits a small window.
     private func panels(_ session: StudySession, _ store: ModuleStore) throws -> [(name: String, view: AnyView)] {
         let verses = Self.placeholderChapter(verses: 60, words: 8...14)
@@ -2355,15 +2409,22 @@ final class BookSpreadRenderTests: XCTestCase {
                     screen.window.makeKeyAndVisible()
                     spin(seconds: 2)
                     guard let finger = SyntheticFinger(window: screen.window) else { throw XCTSkip("no touch synthesis on this system") }
-                    // In the list one low on the page: a verse that is tapped glides to the middle.
-                    let number = book ? 3 : 8
-                    @MainActor func node() -> NSObject? { Self.accessibilityNodes(in: screen.window).first { $0.accessibilityLabel?.hasPrefix("\(number). ") == true } }
-                    spin(seconds: 5) { node() != nil }
-                    try saveSnapshot(screen.window, named: "held-verse-\(book)-\(wide)-before")
-                    let verse = try XCTUnwrap(node(), "\(what): verse \(number) is on screen")
-                    let text = screen.window.convert(verse.accessibilityFrame, from: screen.window.screen.coordinateSpace)
+                    @MainActor func place(of number: Int) -> CGRect? {
+                        Self.accessibilityNodes(in: screen.window).first { $0.accessibilityLabel?.hasPrefix("\(number). ") == true }
+                            .map { screen.window.convert($0.accessibilityFrame, from: screen.window.screen.coordinateSpace) }
+                    }
+                    spin(seconds: 5) { place(of: 3) != nil }
                     func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
                     let list = all(screen.window).compactMap { $0 as? UIScrollView }.max { $0.contentSize.height < $1.contentSize.height }
+                    // (With the Duo open, the list of a window that is not the app's own begins too low
+                    // until something moves it. The app's does not.)
+                    if let list { list.contentOffset.y = -list.adjustedContentInset.top }
+                    spin(seconds: 0.5)
+                    try saveSnapshot(screen.window, named: "held-verse-\(book)-\(wide)-before")
+                    // In the list the lowest on the page: a verse that is tapped glides to the middle.
+                    let page = screen.window.bounds.insetBy(dx: 0, dy: 10)
+                    let number = book ? 3 : try XCTUnwrap((3...8).last { place(of: $0).map { page.contains(CGPoint(x: page.midX, y: $0.maxY)) } == true }, what)
+                    let text = try XCTUnwrap(place(of: number), "\(what): verse \(number) is on screen")
                     let stood = list?.contentOffset.y
                     XCTAssertEqual(list == nil, book, "\(what): is what is on screen")
                     if !book { XCTAssertGreaterThan(text.midY, 400, "\(what): low on the page") }

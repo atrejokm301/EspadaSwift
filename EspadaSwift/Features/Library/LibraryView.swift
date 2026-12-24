@@ -29,6 +29,9 @@ struct LibraryView: View {
                     sectionHeader("Apariencia")
                     appearanceCard
 
+                    sectionHeader("Resaltados")
+                    HighlightsCard()
+
                     ForEach(ModuleKind.allCases.filter { $0 != .reference }, id: \.self) { kind in
                         let list = store.modules.filter { $0.kind == kind }
                         sectionHeader("\(kind.spanishTitle) (\(list.count))")
@@ -217,7 +220,7 @@ struct LibraryView: View {
         // popover's trailing edge), where it gets the screen's full height. It used to hang
         // from the whole screen; below the row, a sideways iPad or Duo has only about 250 pt.
         // iPhone: a sheet via compact adaptation.
-        .popover(isPresented: $showThemePicker, attachmentAnchor: .point(.trailing), arrowEdge: .trailing) {
+        .steadyPopover(isPresented: $showThemePicker, attachmentAnchor: .point(.trailing), arrowEdge: .trailing) {
             ThemePickerView()
                 .espadaThemePopoverFrame(wide: usesWidePresentation)
                 .presentationCompactAdaptation(.sheet)

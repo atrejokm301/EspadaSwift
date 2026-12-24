@@ -72,7 +72,7 @@ enum StudyLinkParser {
     }
 
     /// Cap link scanning so huge dictionary articles cannot freeze or jetsam the app.
-    private static let maxLinkScanChars = 48_000
+    static let maxLinkScanChars = 48_000
 
     /// Resolves a Hebrew/Greek word to a Strong's code, so original-script words inside a
     /// definition can be tapped. Supplied by the caller because it needs the index;
