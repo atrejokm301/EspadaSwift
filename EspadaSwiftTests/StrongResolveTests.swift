@@ -75,6 +75,54 @@ final class StrongResolveTests: XCTestCase {
         XCTAssertEqual(hit.first?.strongs, ["G2889"])
     }
 
+    /// Whether a word is found in one of the verse, looked for as a tap does.
+    private func finds(_ word: String, in there: String) -> Bool {
+        let token = InterlinearToken(spanish: there, strongs: ["H1"], greek: "", translit: "")
+        return !StrongResolve.chooseTokens(probes: QueryNormalizer.dictionaryVariants(word), wordIndex: nil, tokens: [token]).isEmpty
+    }
+
+    func testAWordIsFoundInItsForms() {
+        for (word, there) in [
+            ("día", "días"), ("reyes", "rey"), ("Todos", "todo"), ("vuestros", "Vuestro"), ("tomado", "tomó"), ("da", "darás"),
+            ("deleitate", "deleitarás"), ("Súaj", "Súa"), ("misericordia", "hacer misericordia"), ("el", "el principio"), ("tú", "tu"), ("ÉL", "él"),
+        ] {
+            XCTAssertTrue(finds(word, in: there), "«\(word)» in «\(there)»")
+        }
+    }
+
+    /// «dio» opened Dios, and «pues» the people.
+    func testAWordIsNotFoundInAnotherThatBeginsLikeIt() {
+        for (word, there) in [
+            ("dio", "Dios"), ("dios", "di"), ("pues", "pueblo"), ("ahora", "Ah"), ("pan", "panaderos"), ("mar", "marinos"), ("salas", "Sal"),
+            ("pie", "piedras"), ("toda", "todavía"), ("está", "estado"), ("presentes", "P"), ("el", "él"), ("que", "¿Qué"), ("más", "mas"),
+        ] {
+            XCTAssertFalse(finds(word, in: there), "«\(word)» in «\(there)»")
+        }
+    }
+
+    /// Where both are there, the one with the same accents.
+    func testAWordIsFoundWithItsAccentsFirst() {
+        let sack = InterlinearToken(spanish: "saco", strongs: ["H8242"], greek: "", translit: "")
+        let took = InterlinearToken(spanish: "sacó", strongs: ["H3318"], greek: "", translit: "")
+        XCTAssertEqual(StrongResolve.chooseTokens(word: "sacó", wordIndex: nil, tokens: [sack, took]), [took])
+        XCTAssertEqual(StrongResolve.chooseTokens(word: "Saco", wordIndex: nil, tokens: [sack, took]), [sack])
+        XCTAssertEqual(StrongResolve.chooseTokens(word: "SACO", wordIndex: nil, tokens: [took]), [took], "a heading in capitals has none")
+    }
+
+    /// Who types «si» may mean «sí». A word tapped on a page has its accent, and is another one without it.
+    func testATypedWordMayLackItsAccent() {
+        func found(_ word: String, _ there: String..., isTyped: Bool) -> [String] {
+            let tokens = there.map { InterlinearToken(spanish: $0, strongs: ["H1"], greek: "", translit: "") }
+            return StrongResolve.chooseTokens(probes: QueryNormalizer.dictionaryVariants(word), wordIndex: nil, tokens: tokens, isTyped: isTyped).map(\.spanish)
+        }
+        for (word, there) in [("si", "sí"), ("mas", "Más"), ("quien", "¿Quién"), ("el", "él dijo")] {
+            XCTAssertEqual(found(word, there, isTyped: true), [there], word)
+            XCTAssertEqual(found(word, there, isTyped: false), [], word)
+        }
+        XCTAssertEqual(found("si", "sí", "si", isTyped: true), ["si"], "that very one first")
+        XCTAssertEqual(found("él", "él dijo", isTyped: false), ["él dijo"])
+    }
+
     // MARK: - Score
 
     func testScoreExactAndStem() {

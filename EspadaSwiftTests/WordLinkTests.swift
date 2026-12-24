@@ -286,6 +286,19 @@ final class WordLinkTests: XCTestCase {
             try opens("familia", of: "familia de Ana", raw)?.link?.sentence, "No se encontró una palabra hebrea para «familia»: acompaña a «Ana».")
     }
 
+    func test_theLineForADeducedNumber() {
+        var link = WordLink(kind: .deduced, language: .hebrew, word: "dichoso", bible: "NVI", places: 26)
+        XCTAssertEqual(link.sentence, "Número deducido: la NVI usa «dichoso» para esta palabra hebrea en unos 26 lugares.")
+        (link.language, link.bible) = (.greek, nil)
+        XCTAssertEqual(link.sentence, "Número deducido: esta Biblia usa «dichoso» para esta palabra griega en unos 26 lugares.")
+    }
+
+    /// Those kept by the version before have no `places`.
+    func test_aLinkKeptByAnOlderVersion_isRead() throws {
+        let kept = Data(#"{"kind":"prefix","language":"hebrew","word":"en","host":"casa"}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(WordLink.self, from: kept), WordLink(kind: .prefix, language: .hebrew, word: "en", host: "casa"))
+    }
+
     func test_neighbours() throws {
         func reading(_ words: String, _ index: Int, ends: Set<Int> = []) -> ReadingWord {
             ReadingWord(words: words.split(separator: " ").map(String.init), index: index, ends: ends)
@@ -497,6 +510,10 @@ final class WordLinkTests: XCTestCase {
 
     func test_whichOfTheNumbersIsTheWords() {
         XCTAssertEqual(TaggedTwin.main(of: ["H853", "H3947", "H1931"]), "H3947", "«tomarla»")
+        // In the Aramaic passages they have other numbers: «saber», H3046 H607.
+        for aramaic in ["H607", "H608", "H1768", "H1994"] + StrongSlips.hebrew.filter({ TaggedTwin.attached.contains($0.key) }).map(\.value) {
+            XCTAssertEqual(TaggedTwin.main(of: ["H3046", aramaic]), "H3046", aramaic)
+        }
         XCTAssertEqual(TaggedTwin.main(of: ["H413", "H1004"]), "H1004", "a preposition goes with it")
         XCTAssertEqual(TaggedTwin.main(of: ["H1931", "H5921"]), "H5921", "unless there is no other")
         XCTAssertEqual(TaggedTwin.main(of: ["H1004", "H1004"]), "H1004")

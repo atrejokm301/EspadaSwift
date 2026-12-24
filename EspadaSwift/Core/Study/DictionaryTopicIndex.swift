@@ -254,7 +254,8 @@ struct TopicPreview: Sendable, Hashable {
         if !entry.glosses.isEmpty {
             summary = entry.glosses.prefix(5).joined(separator: ", ")
         } else {
-            summary = String(entry.plain.split(whereSeparator: \.isWhitespace).prefix(18).joined(separator: " "))
+            // In one line here: «אָב» and below it «1) Padre».
+            summary = StudyLinkParser.keepingNumbersInPlace(entry.plain.split(whereSeparator: \.isWhitespace).prefix(18).joined(separator: " "))
         }
     }
 }

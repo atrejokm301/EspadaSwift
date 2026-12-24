@@ -113,6 +113,39 @@ final class InterlinearNotationTests: XCTestCase {
         }
     }
 
+    /// A Hebrew word with what is written on to it has the codes of both in one tag. They stood in the
+    /// text, «Labán PB, XD de mañana» (Génesis 31:55), or left their comma there.
+    func testCodesOfSeveralPiecesInOneTagAreDropped() {
+        func verse(_ codes: String) -> String {
+            #"<num>H3837</num>:NPHSMN <blu>Labán</blu> ‹ <heb>בּ</heb>4 <heb>ַ</heb>5 › <span style="color:#804DB3;"><sup>\#(codes)</sup></span> <blu>de</blu> <heb>בֹּקֶר</heb>6 <num>H1242</num>:NCcSMNh <blu>mañana,</blu>"#
+        }
+        func shown(_ codes: String) -> [String] {
+            VerseTokenizer.tokenize(rawScripture: verse(codes), verse: 55).filter { $0.kind != .whitespace }.map(\.text)
+        }
+        let (clean, words) = (ESwordText.versePlain(verse(" PB")), shown(" PB"))
+        XCTAssertEqual(clean.split(separator: " ").filter { $0.contains(where: \.isASCII) }, ["Labán", "de", "mañana,"])
+        for codes in [
+            " PB, XD", " PL, RBSM3", " PL, VqAT---C", " Pw, RBSC1", " PL, VqAT---S, RBSF3", " Cc, VqAmSM3", " RDSM-N", " VhAnPM-C", ":NPCSFN, PK", ":VqAT---C", ":", " ",
+        ] {
+            XCTAssertEqual(ESwordText.versePlain(verse(codes)), clean, codes)
+            XCTAssertEqual(shown(codes), words, "and so when the verse is selected: \(codes)")
+        }
+        XCTAssertTrue(ESwordText.versePlain(verse(" Selah, así otros")).contains("Selah, así otros"), "words are no codes")
+        XCTAssertTrue(ESwordText.moduleFieldToPlain(verse("H7225")).contains("H7225"), "nor is a number")
+    }
+
+    /// Where two readings are possible the Greek code has both: «VFAI3S~VPAI3S».
+    func testGreekCodesOfTwoReadingsAreDropped() {
+        let raw = "<grk>κρινεῖ4</grk> krinei <num>G2919</num> VFAI3S~VPAI3S <blu>juzgará</blu> <grk>τριάκοντα18</grk> triakonta <num>G5144</num> P~JNSN XN <blu>treinta,</blu>"
+        XCTAssertEqual(ESwordText.versePlain(raw), "κρινεῖ krinei juzgará τριάκοντα triakonta treinta,")
+    }
+
+    /// A Spanish word that stands for no original one has a bullet in place of that: «• Ahora, pues» (Génesis 11:7).
+    func testABulletInPlaceOfAnOriginalWordIsDropped() {
+        let raw = "<heb>•</heb> <blu>Ahora,</blu> • <blu>pues,</blu> <heb>נֵרְדָה</heb>2 <num>H3381</num>:VqAcPC1 <blu>descendamos</blu> <grk>•</grk> <blu>y</blu>"
+        XCTAssertEqual(ESwordText.versePlain(raw), "Ahora, pues, נֵרְדָה descendamos y")
+    }
+
     // MARK: - Modules that must NOT be touched
 
     /// `01BTX2.dcti` uses `►` as an ordinary bullet. No `<num>`/`<blu>` ⇒ gate is off.

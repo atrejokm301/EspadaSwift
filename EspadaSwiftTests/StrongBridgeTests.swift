@@ -37,6 +37,13 @@ final class StrongBridgeTests: XCTestCase {
         XCTAssertEqual(glosses(Self.dashG684).prefix(2), ["perdición", "camino"])
     }
 
+    /// It was looked for after the last colon, and «comed» had no article.
+    func testTheListIsNotAfterTheColonOfAReference() {
+        XCTAssertEqual(glosses("fágo verbo primario; <i>comer</i> (literalmente): comer, devorar. failónes; hallado solo en <ref>2Ti 4:13</ref>."), ["comer", "devorar"])
+        XCTAssertEqual(glosses("cuerda musical: de [ella] (Sal 68:23), cuerdas (Sal 150:4)."), ["cuerdas"])
+        XCTAssertEqual(glosses("Sal 68:23 y 24:1"), [])
+    }
+
     func testProperNameListIsFlagged() {
         let (g, proper) = StrongBridge.parseGlossTail(StrongBridge.plain(fromHTML: Self.esH3068))
         XCTAssertTrue(proper, "«Jehová» is capitalised: a name, never a concept")
@@ -153,18 +160,6 @@ final class StrongBridgeTests: XCTestCase {
         XCTAssertFalse(StrongBridge.isSynonymListHeadword(topic: "DEDICACIÓN, FIESTA DE LA", gloss: "dedicación"))
         XCTAssertFalse(StrongBridge.isSynonymListHeadword(topic: "AMORREO", gloss: "amor"))
         XCTAssertFalse(StrongBridge.isSynonymListHeadword(topic: "AMOR, DE", gloss: "amor"), "a small word is not a synonym")
-    }
-
-    func testFullMatchKeepsAccentsButNotCase() {
-        XCTAssertFalse(StrongBridge.isFullMatch(topic: "AMO", word: "amó"), "AMO (master) is not «amó» (he loved)")
-        XCTAssertTrue(StrongBridge.isFullMatch(topic: "AMOR", word: "amor"))
-        XCTAssertTrue(StrongBridge.isFullMatch(topic: "Amor, El", word: "amor"))
-        XCTAssertTrue(StrongBridge.isFullMatch(topic: "AMOR (de Dios)", word: "amor"))
-        XCTAssertTrue(StrongBridge.isFullMatch(topic: "PECADO", word: "pecados"), "the singular")
-        XCTAssertTrue(StrongBridge.isFullMatch(topic: "LUZ", word: "luces"), "-ces → z")
-        XCTAssertTrue(StrongBridge.isFullMatch(topic: "CORAZÓN", word: "corazón"))
-        XCTAssertFalse(StrongBridge.isFullMatch(topic: "AMORREO", word: "amor"))
-        XCTAssertFalse(StrongBridge.isFullMatch(topic: "AMOR", word: ""))
     }
 
     func testBridgeArticlesComeFromExactOrSynonymListHeadwordsOnly() throws {

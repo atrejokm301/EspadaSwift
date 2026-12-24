@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// Shared study context strip: bookmark location + optional Spanish word.
+/// Shared study context strip: bookmark location + optional word.
 /// Used by Diccionario / Comentario / (and mirrors Lexicon bookmark row).
 struct StudyContextCard: View {
     @Environment(ThemeManager.self) private var themes
 
     let locationLabel: String
-    var spanishWord: String? = nil
+    var word: String? = nil
+    var wordLabel = "PALABRA EN ESPAÑOL"
     var strongCode: String? = nil
     var subtitle: String? = nil
 
@@ -16,13 +17,13 @@ struct StudyContextCard: View {
                 .font(themes.captionFont)
                 .foregroundStyle(themes.theme.secondaryText)
 
-            if let es = spanishWord, !es.isEmpty {
+            if let word, !word.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("PALABRA EN ESPAÑOL")
+                    Text(wordLabel)
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(themes.theme.secondaryText)
-                    // No « » wrappers — plain Spanish surface form only
-                    Text(es)
+                    // No « » wrappers — plain surface form only
+                    Text(word)
                         .font(.system(size: max(20, themes.bodyFontSize + 4), weight: .bold, design: .serif))
                         .foregroundStyle(themes.theme.primaryText)
                         .fixedSize(horizontal: false, vertical: true)

@@ -192,8 +192,7 @@ final class ModuleDatabase: @unchecked Sendable {
             )
             return rows.compactMap { row in
                 guard let verse = intValue(row, keys: ["Verse", "verse"]) else { return nil }
-                let scripture = cellString(row, "Scripture")
-                return (verse, scripture)
+                return (verse, ModuleTextRepair.restoreBlueAccents(in: cellString(row, "Scripture")))
             }
         }
     }
@@ -210,7 +209,17 @@ final class ModuleDatabase: @unchecked Sendable {
                 """,
                 arguments: [book, chapter, verse]
             ) else { return nil }
-            return cellString(row, "Scripture")
+            return ModuleTextRepair.restoreBlueAccents(in: cellString(row, "Scripture"))
+        }
+    }
+
+    /// The last verse of each chapter of a book.
+    func lastVerses(book: Int) throws -> [Int: Int] {
+        try dbQueue.read { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT Chapter, MAX(Verse) AS Verse FROM Bible WHERE Book=? GROUP BY Chapter", arguments: [book])
+            return rows.reduce(into: [:]) { out, row in
+                if let chapter = intValue(row, keys: ["Chapter"]), let verse = intValue(row, keys: ["Verse"]) { out[chapter] = verse }
+            }
         }
     }
 
@@ -302,26 +311,83 @@ final class ModuleDatabase: @unchecked Sendable {
     }
 
     func dictionaryLookup(query: String, limit: Int = 20) throws -> [DictEntry] {
-        let variants = QueryNormalizer.dictionaryVariants(query)
-        guard !variants.isEmpty else { return [] }
-        // Few probes for LIKE paths (index-friendly prefix). Full variant list is equality-only.
-        let primary = QueryNormalizer.primaryDictionaryProbes(query)
+        try dictionaryLookup(DictionarySearch(query), limit: limit)
+    }
+
+    /// The entries of the first spelling that has any.
+    func dictionaryLookup(_ search: DictionarySearch, limit: Int = 20) throws -> [DictEntry] {
+        guard !search.steps.isEmpty else { return [] }
         return try dbQueue.read { db in
             guard let schema = try topicSchema(db, prefer: "dictionary") else { return [] }
-
-            // Phase 1: pure equality — one indexed query (TopicIndex). No LIKE, no ORDER BY length.
-            // Benchmark: ~0.1ms vs ~200ms+ for OR Topic LIKE on large modules.
-            let exact = try fetchEqualTopics(db, schema: schema, topics: variants, limit: limit)
-            if !exact.isEmpty { return exact }
-
-            // Phase 2: DRAE-style "lemma, gender" / "lemma (…)" — prefix LIKE uses TopicIndex.
-            let lemma = try fetchLemmaTopics(db, schema: schema, probes: primary, limit: limit)
-            if !lemma.isEmpty { return lemma }
-
-            // Phase 3: autocomplete prefix only if nothing matched (still no mid-word %query%).
-            let prefixProbes = primary.filter { $0.count >= 4 }
-            return try fetchPrefixTopics(db, schema: schema, probes: prefixProbes, limit: min(limit, 12))
+            // Only their topics at first: the word's own is found in more than one way, and its article may be long.
+            var unread = Set<Int64>()
+            while true {
+                let found = try search.results(topic: \.topic) {
+                    try isInSpanish(db, schema: schema) != false
+                } equal: {
+                    try topics(db, schema: schema, oneOf: $0, limit: limit + unread.count).filter { !unread.contains($0.rowid) }
+                } range: {
+                    try topics(db, schema: schema, in: $0, limit: min($1, limit) + unread.count).filter { !unread.contains($0.rowid) }
+                }
+                let entries = try found.compactMap { try entry(db, schema: schema, rowid: $0.rowid) }
+                if found.isEmpty || !entries.isEmpty { return entries }
+                // None of them has anything to read: what comes after them.
+                unread.formUnion(found.map(\.rowid))
+            }
         }
+    }
+
+    /// Those for the word that the interlinear has. The articles of its meaning come first if none is its own.
+    func dictionaryLookup(_ there: DictionarySearch.There) throws -> [DictEntry] {
+        guard try isInSpanish() else { return [] }
+        let own = try dictionaryLookup(there.search), hasItself = own.contains { there.search.isItself($0.topic) }
+        return there.search.results(own, with: hasItself ? [] : try strongBridgeEntries(candidates: there.concepts), topic: \.topic).map { entry in
+            var entry = entry
+            entry.wordThere = there.word
+            return entry
+        }
+    }
+
+    /// Whether there are any, for the green dots.
+    func hasDictionaryHit(_ there: DictionarySearch.There) throws -> Bool {
+        try (hasDictionaryHit(there.search) || hasStrongBridgeEntry(candidates: there.concepts)) && isInSpanish()
+    }
+
+    private func isInSpanish() throws -> Bool {
+        try dbQueue.read { db in try topicSchema(db, prefer: "dictionary").flatMap { try isInSpanish(db, schema: $0) } ?? false }
+    }
+
+    /// By headings that Spanish does not have in common with English or Latin. Nil if it has none of any.
+    private func isInSpanish(_ db: Database, schema: TopicSchema) throws -> Bool? {
+        let t = schema.topicCol
+        let begins = try db.cachedStatement(sql: "SELECT 1 FROM \"\(schema.table)\" WHERE \"\(t)\" >= ? AND \"\(t)\" < ? LIMIT 1")
+        func count(_ words: String) throws -> Int {
+            // («Dios», «DIOS.», «Deus, Dei».)
+            try words.split(separator: " ").filter { try DictionarySearch.spellings(String($0)).contains { try Row.fetchOne(begins, arguments: [$0, $0 + "<"]) != nil } }.count
+        }
+        let spanish = try count("dios agua rey hombre iglesia muerte verdad tierra amor pablo egipto jerusalén jerusalen")
+        let other = try max(count("god water king man church death truth earth love paul egypt jerusalem"), count("deus aqua rex homo ecclesia mors veritas terra"))
+        return spanish + other == 0 ? nil : spanish > other
+    }
+
+    /// The entry that a dictionary has under a Strong number, as Vine has all of its own.
+    func dictionaryEntry(strong: String) throws -> DictEntry? {
+        try dbQueue.read { db in
+            guard let schema = try topicSchema(db, prefer: "dictionary") else { return nil }
+            return try topics(db, schema: schema, oneOf: Self.topics(ofStrong: strong), limit: 1).first.flatMap { try entry(db, schema: schema, rowid: $0.rowid) }
+        }
+    }
+
+    func hasDictionaryEntry(strong: String) throws -> Bool {
+        try dbQueue.read { db in
+            guard let schema = try topicSchema(db, prefer: "dictionary") else { return false }
+            return try topicEqualsAny(db, schema: schema, topics: Self.topics(ofStrong: strong))
+        }
+    }
+
+    /// (A number without its letter is another thing in a dictionary: 26 is one of Thompson's subjects.)
+    private static func topics(ofStrong strong: String) -> [String] {
+        StrongNormalizer.candidates(strong).filter { $0.first?.isLetter == true }
     }
 
     /// Léxico is Strong-number only (H3068 / G25). Never look up Spanish surface forms here —
@@ -437,7 +503,7 @@ final class ModuleDatabase: @unchecked Sendable {
 
     /// Strong bridge articles of this dictionary (`StrongBridge.select`): headwords are found
     /// by topic only (exact topic over case / accent variants, or a «glosa, sinónimo» list), and
-    /// only the chosen ones are decoded. Never the prefix scan of `dictionaryLookup`.
+    /// only the chosen ones are decoded. Never what only begins like it, as in `dictionaryLookup`.
     func strongBridgeEntries(candidates: [StrongBridge.Candidate], limit: Int = 3) throws -> [DictEntry] {
         try dbQueue.read { db in
             guard let schema = try topicSchema(db, prefer: "dictionary") else { return [] }
@@ -445,15 +511,19 @@ final class ModuleDatabase: @unchecked Sendable {
                 try bridgeHeadword(db, schema: schema, gloss: gloss)
             }
             return try picked.compactMap { p -> DictEntry? in
-                guard let row = try Row.fetchOne(
-                    db,
-                    sql: "SELECT \"\(schema.topicCol)\", \"\(schema.definitionCol)\" FROM \"\(schema.table)\" WHERE rowid = ?",
-                    arguments: [p.row.rowid]
-                ) else { return nil }
-                guard var entry = rowsToEntries([row], schema: schema, limit: 1).first else { return nil }
+                guard var entry = try entry(db, schema: schema, rowid: p.row.rowid) else { return nil }
                 entry.relatedStrong = p.candidate.code
                 return entry
             }
+        }
+    }
+
+    /// Whether `strongBridgeEntries` has any, for the green dots.
+    func hasStrongBridgeEntry(candidates: [StrongBridge.Candidate]) throws -> Bool {
+        guard !candidates.isEmpty else { return false }
+        return try dbQueue.read { db in
+            guard let schema = try topicSchema(db, prefer: "dictionary") else { return false }
+            return try candidates.prefix(StrongBridge.maxLookups).contains { try bridgeHeadword(db, schema: schema, gloss: $0.gloss) != nil }
         }
     }
 
@@ -462,30 +532,26 @@ final class ModuleDatabase: @unchecked Sendable {
         let folded = StrongBridge.fold(gloss)
         func accepted(_ rows: [Row]) -> DictionaryTopic? {
             for row in rows {
-                let topic = cellString(row, schema.topicCol)
-                if StrongBridge.fold(topic) == folded || StrongBridge.isSynonymListHeadword(topic: topic, gloss: gloss) {
+                let topic = cellString(row, schema.topicCol), name = DictionarySearch.name(of: topic)
+                if StrongBridge.fold(name) == folded || StrongBridge.isSynonymListHeadword(topic: name, gloss: gloss) {
                     return DictionaryTopic(rowid: (row[0] as Int64?) ?? 0, topic: topic)
                 }
             }
             return nil
         }
         let t = schema.topicCol
-        let variants = dedupeTopics(QueryNormalizer.dictionaryVariants(gloss))
-        if !variants.isEmpty {
-            let ors = variants.map { _ in "\"\(t)\" = ? COLLATE NOCASE" }.joined(separator: " OR ")
+        let isNameToo = DictionarySearch.namesToo.contains(gloss)
+        let topics = (isNameToo ? [] : QueryNormalizer.dictionaryVariants(gloss)) + DictionarySearch.headings([gloss, folded].flatMap { DictionarySearch.spellings($0) })
+        let rows = try Row.fetchAll(
+            db.cachedStatement(sql: "SELECT rowid, \"\(t)\" FROM \"\(schema.table)\" WHERE \"\(t)\" IN (\(topics.map { _ in "?" }.joined(separator: ","))) AND \(schema.hasText) LIMIT 8"),
+            arguments: StatementArguments(topics)
+        )
+        if let hit = accepted(rows) { return hit }
+        // «GLOSA, SINÓNIMO» headwords.
+        for start in (folded == gloss.lowercased() ? [gloss] : [gloss, folded]).flatMap({ DictionarySearch.spellings($0) }) {
             let rows = try Row.fetchAll(
-                db,
-                sql: "SELECT rowid, \"\(t)\" FROM \"\(schema.table)\" WHERE \(ors) LIMIT 8",
-                arguments: StatementArguments(variants)
-            )
-            if let hit = accepted(rows) { return hit }
-        }
-        // «GLOSA, SINÓNIMO» headwords (glosses are letters only: no LIKE wildcards inside).
-        for q in dedupeTopics(QueryNormalizer.primaryDictionaryProbes(gloss)) {
-            let rows = try Row.fetchAll(
-                db,
-                sql: "SELECT rowid, \"\(t)\" FROM \"\(schema.table)\" WHERE \"\(t)\" LIKE ? LIMIT 8",
-                arguments: ["\(q),%"]
+                db.cachedStatement(sql: "SELECT rowid, \"\(t)\" FROM \"\(schema.table)\" WHERE \"\(t)\" >= ? AND \"\(t)\" < ? AND \(schema.hasText) ORDER BY \"\(t)\" LIMIT 8"),
+                arguments: [start + ",", start + "-"]
             )
             if let hit = accepted(rows) { return hit }
         }
@@ -509,12 +575,7 @@ final class ModuleDatabase: @unchecked Sendable {
     func topicEntry(rowid: Int64, prefer: String) throws -> DictEntry? {
         try dbQueue.read { db in
             guard let schema = try topicSchema(db, prefer: prefer) else { return nil }
-            let rows = try Row.fetchAll(
-                db,
-                sql: "SELECT \"\(schema.topicCol)\", \"\(schema.definitionCol)\" FROM \"\(schema.table)\" WHERE rowid = ?",
-                arguments: [rowid]
-            )
-            return rowsToEntries(rows, schema: schema, limit: 1).first
+            return try entry(db, schema: schema, rowid: rowid)
         }
     }
 
@@ -542,21 +603,19 @@ final class ModuleDatabase: @unchecked Sendable {
         }
     }
 
-    /// Fast existence check for module picker badges (indexed equality first).
-    func hasDictionaryHit(query: String) throws -> Bool {
-        let variants = QueryNormalizer.dictionaryVariants(query)
-        guard !variants.isEmpty else { return false }
+    /// Whether `dictionaryLookup` has anything for it, for the green dots.
+    func hasDictionaryHit(_ search: DictionarySearch) throws -> Bool {
+        guard !search.steps.isEmpty else { return false }
         return try dbQueue.read { db in
             guard let schema = try topicSchema(db, prefer: "dictionary") else { return false }
-            if try topicEqualsAny(db, schema: schema, topics: variants) { return true }
-            let primary = QueryNormalizer.primaryDictionaryProbes(query)
-            for q in primary {
-                if try topicExists(db, schema: schema, query: q, mode: .exact) { return true }
+            let t = schema.topicCol
+            let begins = try db.cachedStatement(sql: "SELECT \"\(t)\" FROM \"\(schema.table)\" WHERE \"\(t)\" >= ? AND \"\(t)\" < ? AND \(schema.hasText)")
+            func has(_ asked: DictionarySearch.Asked) throws -> Bool {
+                try topicEqualsAny(db, schema: schema, topics: asked.topics) || asked.ranges.contains { range in
+                    try Row.fetchCursor(begins, arguments: [range.from, range.to]).contains { range.only == nil || range.contains(cellString($0, t)) }
+                }
             }
-            for q in primary where q.count >= 4 {
-                if try topicExists(db, schema: schema, query: q, mode: .prefix) { return true }
-            }
-            return false
+            return try has(search.every) || has(search.everyVerb) && isInSpanish(db, schema: schema) != false
         }
     }
 
@@ -826,6 +885,12 @@ final class ModuleDatabase: @unchecked Sendable {
         let table: String
         let topicCol: String
         let definitionCol: String
+        /// (One dictionary of his has 12,000 headings of 20,000 with nothing under them, and another one only e-Sword's «<new>».
+        /// This does not read an article. Of a short one, whether there is anything beside its tags.)
+        var hasText: String {
+            let d = "\"\(definitionCol)\"", dense = "replace(replace(replace(replace(\(d), ' ', ''), char(9), ''), char(10), ''), char(13), '')"
+            return "octet_length(\(d)) > 0 AND (octet_length(\(d)) > 40 OR \(d) NOT LIKE '%&lt;new&gt;%' AND (\(dense) GLOB '[^<]*' OR \(dense) GLOB '*>[^<]*'))"
+        }
     }
 
     /// Discover Lexicon/Dictionary table + real column names via PRAGMA table_info.
@@ -873,102 +938,30 @@ final class ModuleDatabase: @unchecked Sendable {
         return nil
     }
 
-    private enum TopicMatchMode {
-        /// DRAE-style lemma labels only (`lemma, …` / `lemma (…)`).
-        case exact
-        /// Headword starts with the query (autocomplete / incomplete typing).
-        case prefix
+    /// The entries with one of these topics, in **one** round-trip. Capitals count (`DictionarySearch`).
+    private func topics(_ db: Database, schema: TopicSchema, oneOf names: [String], limit: Int) throws -> [DictionaryTopic] {
+        guard !names.isEmpty else { return [] }
+        let t = schema.topicCol
+        return try Row.fetchAll(
+            db,
+            sql: "SELECT rowid, \"\(t)\" FROM \"\(schema.table)\" WHERE \"\(t)\" IN (\(names.map { _ in "?" }.joined(separator: ","))) AND \(schema.hasText) LIMIT ?",
+            arguments: StatementArguments(names) + [limit]
+        ).map { DictionaryTopic(rowid: ($0[0] as Int64?) ?? 0, topic: cellString($0, t)) }
     }
 
-    /// Indexed equality for many accent/case probes in **one** round-trip.
-    private func fetchEqualTopics(
-        _ db: Database,
-        schema: TopicSchema,
-        topics: [String],
-        limit: Int
-    ) throws -> [DictEntry] {
-        let unique = dedupeTopics(topics)
-        guard !unique.isEmpty else { return [] }
+    /// The first ones of a part of the index, in the order of the dictionary.
+    private func topics(_ db: Database, schema: TopicSchema, in range: DictionarySearch.Range, limit: Int) throws -> [DictionaryTopic] {
         let t = schema.topicCol
-        let d = schema.definitionCol
-        let table = schema.table
-        // Topic = ? COLLATE NOCASE OR … — SQLite can use TopicIndex per equality.
-        let ors = unique.map { _ in "\"\(t)\" = ? COLLATE NOCASE" }.joined(separator: " OR ")
-        let sql = """
-        SELECT "\(t)", "\(d)" FROM "\(table)"
-        WHERE \(ors)
-        LIMIT ?
-        """
-        let args = StatementArguments(unique) + [limit]
-        let rows = try Row.fetchAll(db, sql: sql, arguments: args)
-        return rowsToEntries(rows, schema: schema, limit: limit)
+        let statement = try db.cachedStatement(sql: "SELECT rowid, \"\(t)\" FROM \"\(schema.table)\" WHERE \"\(t)\" >= ? AND \"\(t)\" < ? AND \(schema.hasText) ORDER BY +rowid LIMIT ?")
+        let found = try Row.fetchAll(statement, arguments: [range.from, range.to, range.only == nil ? limit : -1])
+            .map { DictionaryTopic(rowid: ($0[0] as Int64?) ?? 0, topic: cellString($0, t)) }
+        return range.only == nil ? found : Array(found.filter { range.contains($0.topic) }.prefix(limit))
     }
 
-    /// Prefix LIKE for "lemma, da" / "lemma (…)" — still indexable (`query,%` has no leading %).
-    private func fetchLemmaTopics(
-        _ db: Database,
-        schema: TopicSchema,
-        probes: [String],
-        limit: Int
-    ) throws -> [DictEntry] {
-        var seen = Set<String>()
-        var out: [DictEntry] = []
-        let t = schema.topicCol
-        let d = schema.definitionCol
-        let table = schema.table
-        for q in dedupeTopics(probes) {
-            let sql = """
-            SELECT "\(t)", "\(d)" FROM "\(table)"
-            WHERE "\(t)" LIKE ? OR "\(t)" LIKE ?
-            LIMIT ?
-            """
-            let rows = try Row.fetchAll(
-                db,
-                sql: sql,
-                arguments: ["\(q),%", "\(q) (%", limit]
-            )
-            for e in rowsToEntries(rows, schema: schema, limit: limit) {
-                let key = e.topic.lowercased()
-                guard !seen.contains(key) else { continue }
-                seen.insert(key)
-                out.append(e)
-                if out.count >= limit { return out }
-            }
-        }
-        return out
-    }
-
-    private func fetchPrefixTopics(
-        _ db: Database,
-        schema: TopicSchema,
-        probes: [String],
-        limit: Int
-    ) throws -> [DictEntry] {
-        var seen = Set<String>()
-        var out: [DictEntry] = []
-        let t = schema.topicCol
-        let d = schema.definitionCol
-        let table = schema.table
-        for q in dedupeTopics(probes) {
-            let rows = try Row.fetchAll(
-                db,
-                sql: """
-                SELECT "\(t)", "\(d)" FROM "\(table)"
-                WHERE "\(t)" LIKE ?
-                LIMIT ?
-                """,
-                arguments: ["\(q)%", limit]
-            )
-            for e in rowsToEntries(rows, schema: schema, limit: limit) {
-                let key = e.topic.lowercased()
-                guard !seen.contains(key) else { continue }
-                seen.insert(key)
-                out.append(e)
-                if out.count >= limit { return out }
-            }
-        }
-        // Prefer shorter headwords when several prefix hits
-        return out.sorted { $0.topic.count < $1.topic.count }
+    /// Its article too; nil when the row is gone, empty or encrypted.
+    private func entry(_ db: Database, schema: TopicSchema, rowid: Int64) throws -> DictEntry? {
+        let sql = "SELECT \"\(schema.topicCol)\", \"\(schema.definitionCol)\" FROM \"\(schema.table)\" WHERE rowid = ?"
+        return try Row.fetchOne(db, sql: sql, arguments: [rowid]).flatMap { rowsToEntries([$0], schema: schema, limit: 1).first }
     }
 
     /// `sections: false` for the index previews: a row of the index shows no section titles.
@@ -989,27 +982,12 @@ final class ModuleDatabase: @unchecked Sendable {
         return out
     }
 
-    private func dedupeTopics(_ topics: [String]) -> [String] {
-        var seen = Set<String>()
-        var out: [String] = []
-        for t in topics {
-            let x = t.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !x.isEmpty, !seen.contains(x) else { continue }
-            seen.insert(x)
-            out.append(x)
-        }
-        return out
-    }
-
     private func topicEqualsAny(_ db: Database, schema: TopicSchema, topics: [String]) throws -> Bool {
-        let unique = dedupeTopics(topics)
-        guard !unique.isEmpty else { return false }
-        let t = schema.topicCol
-        let ors = unique.map { _ in "\"\(t)\" = ? COLLATE NOCASE" }.joined(separator: " OR ")
+        guard !topics.isEmpty else { return false }
         return try Row.fetchOne(
             db,
-            sql: "SELECT 1 FROM \"\(schema.table)\" WHERE \(ors) LIMIT 1",
-            arguments: StatementArguments(unique)
+            sql: "SELECT 1 FROM \"\(schema.table)\" WHERE \"\(schema.topicCol)\" IN (\(topics.map { _ in "?" }.joined(separator: ","))) AND \(schema.hasText) LIMIT 1",
+            arguments: StatementArguments(topics)
         ) != nil
     }
 
@@ -1025,9 +1003,11 @@ final class ModuleDatabase: @unchecked Sendable {
     }
 
     /// What is read of an entry: its text, or that of its beginning when it is so long that it comes
-    /// in pieces. `raw`: what it stores, without the pictures of a long one.
-    private static func read(_ stored: String, rules: SectionTitleRules?) -> (raw: String, plain: String, long: LongEntry?) {
-        let raw = EntryCut.isLong(stored) ? EntryCut.withoutPictures(stored) : stored
+    /// in pieces. `raw`: what it stores, without the pictures of a long one, and with the holams of a
+    /// dictionary's Hebrew back.
+    private static func read(_ stored: String, rules: SectionTitleRules?, isDictionary: Bool = false) -> (raw: String, plain: String, long: LongEntry?) {
+        var raw = EntryCut.isLong(stored) ? EntryCut.withoutPictures(stored) : stored
+        if isDictionary { raw = ModuleTextRepair.restoreHolams(in: raw) }
         guard EntryCut.isLong(raw), EntryCut.comesApart(raw) else { return (raw, boundedPlain(raw), nil) }
         let long = LongEntry(raw, rules: rules)
         return (raw, long.beginning, long)
@@ -1059,7 +1039,7 @@ final class ModuleDatabase: @unchecked Sendable {
     /// marks lemma / pronunciation / glosses with inline colors that flattening destroys.
     /// Plain-text scraping stays as the fallback for modules that mark nothing.
     private static func makeStudyEntry(topic: String, definition: String, rules: SectionTitleRules? = nil) -> DictEntry {
-        let (raw, plain, long) = read(definition, rules: rules)
+        let (raw, plain, long) = read(definition, rules: rules, isDictionary: true)
         let article = LexiconArticle.parse(raw, rules: rules, sections: long == nil)
 
         var script = article.lemma.isEmpty
@@ -1099,39 +1079,6 @@ final class ModuleDatabase: @unchecked Sendable {
         ) != nil
     }
 
-    private func topicExists(
-        _ db: Database,
-        schema: TopicSchema,
-        query: String,
-        mode: TopicMatchMode
-    ) throws -> Bool {
-        let t = schema.topicCol
-        let table = schema.table
-        switch mode {
-        case .exact:
-            return try Row.fetchOne(
-                db,
-                sql: """
-                SELECT 1 FROM "\(table)"
-                WHERE "\(t)" = ? COLLATE NOCASE
-                   OR "\(t)" LIKE ?
-                   OR "\(t)" LIKE ?
-                LIMIT 1
-                """,
-                arguments: [query, "\(query),%", "\(query) (%"]
-            ) != nil
-        case .prefix:
-            return try Row.fetchOne(
-                db,
-                sql: """
-                SELECT 1 FROM "\(table)"
-                WHERE "\(t)" LIKE ?
-                LIMIT 1
-                """,
-                arguments: ["\(query)%"]
-            ) != nil
-        }
-    }
 }
 
 // MARK: - Spanish / Strong query normalization for Bible sync
@@ -1151,7 +1098,8 @@ enum QueryNormalizer {
     /// Variants of a surface Spanish word for dictionary headword matching.
     /// Includes case/diacritic forms and light stems, plus Spanish accent expansions
     /// so an unaccented Bible token ("arbol") still exact-matches "árbol" / "ÁRBOL".
-    static func dictionaryVariants(_ raw: String) -> [String] {
+    /// `accents`: with those that it does not have, too («corazon»: «corazón»).
+    static func dictionaryVariants(_ raw: String, accents: Bool = true) -> [String] {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // Strip punctuation attached to Bible tokens
         let punct = CharacterSet.punctuationCharacters.union(.symbols)
@@ -1161,8 +1109,7 @@ enum QueryNormalizer {
         var out: [String] = []
         func push(_ x: String) {
             let t = x.trimmingCharacters(in: .whitespacesAndNewlines)
-            // Exact de-dupe only. SQLite NOCASE does not fold á↔Á, so we must keep
-            // both "árbol" and "ÁRBOL" as separate probe strings for ALL-CAPS modules.
+            // Exact de-dupe only: a dictionary's index tells "árbol" from "ÁRBOL", so both stay.
             guard !t.isEmpty, !out.contains(t) else { return }
             out.append(t)
         }
@@ -1170,7 +1117,7 @@ enum QueryNormalizer {
         let es = Locale(identifier: "es")
         push(s)
         push(s.lowercased())
-        // SQLite NOCASE only folds A–Z; accented headwords like "ÁRBOL" need explicit caps.
+        // For the dictionaries that write theirs in capitals.
         push(s.uppercased(with: es))
         let folded = s.lowercased().folding(options: .diacriticInsensitive, locale: es)
         push(folded)
@@ -1219,13 +1166,18 @@ enum QueryNormalizer {
         }
 
         // Accent expansion only on the folded form (keeps probe count small for SQL).
-        for expanded in spanishAccentExpansions(folded, maxVariants: 16) {
+        for expanded in accents ? spanishAccentExpansions(folded, maxVariants: 16) : [] {
             push(expanded)
             push(expanded.uppercased(with: es))
         }
 
         // Never offer morphology codes as dictionary probes
         return out.filter { !StrongResolve.isMorphologyCode($0) }
+    }
+
+    /// In small letters, without accents.
+    static func folded(_ s: String) -> String {
+        s.lowercased().folding(options: .diacriticInsensitive, locale: Locale(identifier: "es"))
     }
 
     /// Prefer a human Spanish gloss over morph noise / empty.
@@ -1235,22 +1187,6 @@ enum QueryNormalizer {
             if StrongResolve.isPlausibleSpanishGloss(t) { return t }
         }
         return nil
-    }
-
-    /// Small set for LIKE / lemma probes — must stay tiny so badges stay snappy.
-    static func primaryDictionaryProbes(_ raw: String) -> [String] {
-        let all = dictionaryVariants(raw)
-        // Prefer shorter unique forms (surface + folded + common stems), cap hard.
-        var out: [String] = []
-        var seen = Set<String>()
-        for t in all.sorted(by: { $0.count < $1.count }) {
-            let key = t.lowercased()
-            guard !seen.contains(key) else { continue }
-            seen.insert(key)
-            out.append(t)
-            if out.count >= 6 { break }
-        }
-        return out
     }
 
     /// Expand unaccented Spanish letters into accented alternatives (bounded).

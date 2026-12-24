@@ -5,40 +5,137 @@ import Foundation
 /// a man called Abí (H21), «ejército» that of «deseo», «trono» that of «jurado», «siete» that of
 /// «siete veces». A tap opened those, and the list of verses with a word went without them.
 ///
-/// Found on 2026-12-23 by comparing the two, verse by verse, with each other and with Webster's
-/// English Bible of 1833. A number is here if three verses or more have it where both others have
+/// `list`, found on 2026-12-23 by comparing the two, verse by verse, with each other and with Webster's
+/// English Bible of 1833. A number is there if three verses or more have it where both others have
 /// none of it, and at least four in five of those have the same other number in both. It is put
-/// right in 3,598 verses; in every one of them at least one of the others has that other number.
+/// right in some 3,600 verses; in every one of them at least one of the others has that other number.
 /// Left out though the counts say otherwise: H7928, the son of Hamor in Génesis 34 and not the
-/// town, and H2334, «ciudades de Jair», of which the others number each word.
+/// town, and H2334, «ciudades de Jair», of which the others number each word. Put in later: H5204,
+/// «lamentación», which the interlinear prints for «me» and «mí» in 378 verses. The Reina-Valera has
+/// H589, «yo», for those.
+///
+/// `verseList`, found on 2026-12-24, has 2,489 that are wrong in some verses only: «pan» with the number of
+/// «batalla» (H3901), «lámpara» with that of Ner, «si» with that of «con», «Belén» with that of «pan». The
+/// witness is the Hebrew text tagged by STEP Bible (Tyndale House, Cambridge; CC BY 4.0), in the module
+/// TOTHTim+: in that verse it has none of the printed number, and the word with those letters has the other
+/// one. Webster's does not have the printed one there either; where it does, the two only count differently
+/// (H3212 and H1980, «andar»), and it stays, unless the Spanish word is in the entry of the other alone.
+/// Some forty are by hand, among them two numbers printed as one («H52541992» in Éxodo 17:7).
+///
+/// `wordList`, of the same day, is of the interlinear only, where a word tells what a verse cannot: in «su madre
+/// dijo» it prints the number of «decir» twice, and one of the two is right. It has 773 words with a number that
+/// they never have in the tagged text (אִמּ with that of «decir», עָם, «pueblo», with that of «con», כָּל, «todo»,
+/// with that of «comer»), and 114 places of others, that are wrong in some verses only: 1,515 of its words in
+/// all. Either the English Bible has the other number there too, or the interlinear itself for that word
+/// everywhere else. Where the Spanish word is in the entry of the printed one («reyes», 2 Samuel 11:1), it stays.
+///
+/// And twelve Aramaic words that the tagged Reina-Valera prints for the Hebrew one like it, in 4,900
+/// places: «de» and «desde», H4481, opened «(caldeo); correspondiente a H4480». Those are told by the
+/// passage, since the Bible is in Aramaic in five places only. And there the other way about: 43 numbers that
+/// the interlinear and other tagged Reina-Valeras print for the Hebrew word («reino» in Daniel, H4438), in
+/// some 500 places. In each of those RVR1960+ or the Hebrew Bible with numbers has the Aramaic one.
 enum StrongSlips {
     /// The number that is meant where a Bible prints `code` («H21») in that verse.
     static func corrected(_ code: String, book: Int, chapter: Int, verse: Int) -> String {
-        guard let slip = table[code], !slip.stays.contains(key(book, chapter, verse)) else { return code }
+        let place = key(book, chapter, verse)
+        if let meant = inVerse[place]?[code] { return meant }
+        if let hebrew = aramaic[code] { return isInAramaic(book: book, chapter: chapter, verse: verse) ? code : hebrew }
+        if let aramaic = hebrew[code], book != 1, isInAramaic(book: book, chapter: chapter, verse: verse) { return aramaic }
+        guard let slip = table[code], !slip.stays.contains(place) else { return code }
         return slip.meant
     }
 
-    /// The same for all the numbers of a raw verse: «padre <num>H21</num>» → «padre <num>H1</num>».
+    /// The same for all the numbers of a raw verse: «padre <num>H21</num>» → «padre <num>H1</num>». (And of the
+    /// words of the interlinear, each with its number behind it.)
     static func corrected(raw: String, book: Int, chapter: Int, verse: Int) -> String {
         var pieces = raw.components(separatedBy: "<num>")
         for i in pieces.indices.dropFirst() {
             guard let end = pieces[i].range(of: "</num>", options: .literal)?.lowerBound,
                   let code = StrongResolve.normalizeStrong(String(pieces[i][..<end])) else { continue }
-            let meant = corrected(code, book: book, chapter: chapter, verse: verse)
+            let meant = corrected(code, of: hebrew(endOf: pieces[i - 1]), book: book, chapter: chapter, verse: verse)
             if meant != code { pieces[i].replaceSubrange(..<end, with: meant) }
         }
         return pieces.joined(separator: "<num>")
     }
 
+    /// The same for a word of the interlinear: the number printed for it, and the Hebrew words of its cell.
+    static func corrected(_ code: String, of words: @autoclosure () -> [String], book: Int, chapter: Int, verse: Int) -> String {
+        let meant = corrected(code, book: book, chapter: chapter, verse: verse)
+        guard let known = inWord[meant] else { return meant }
+        let place = key(book, chapter, verse)
+        return words().lazy.compactMap { known["\($0) \(place)"] ?? known[$0] }.first ?? meant
+    }
+
+    /// The Hebrew words of the interlinear's last cell in that text, the ones that the next number is for.
+    private static func hebrew(endOf text: String) -> [String] {
+        let start = text.range(of: "</blu>", options: [.literal, .backwards])?.upperBound ?? text.startIndex
+        return text[start...].components(separatedBy: "<heb>").dropFirst().map {
+            ($0.components(separatedBy: "</heb>").first ?? "").trimmingCharacters(in: CharacterSet(charactersIn: " \u{05BE}"))
+        }
+    }
+
+    /// The Aramaic word and the Hebrew one, each «correspondiente a» the other but for three of them:
+    /// H6739, «orar», for «asar»; H563, «cordero», for «dicho»; H4479, «quién», for the «¿Qué es esto?» of the manna.
+    static let aramaic = [
+        "H563": "H561", "H586": "H587", "H1169": "H1167", "H2370": "H2372", "H3652": "H3651", "H4479": "H4478",
+        "H4481": "H4480", "H5049": "H5048", "H6739": "H6740", "H6841": "H6842", "H7265": "H7264", "H8479": "H8478",
+    ]
+
+    /// Those of Hebrew words, or beside them in Strong's list, and the Aramaic one that is meant in the Aramaic
+    /// passages. (H4994, H589 and H1958, «nos», «me» and «su», are endings there.)
+    static let hebrew = [
+        "H402": "H399", "H428": "H429", "H433": "H426", "H504": "H506", "H559": "H560", "H587": "H586", "H589": "H576", "H1112": "H1113",
+        "H1518": "H1519", "H1837": "H1836", "H1931": "H1932", "H1958": "H1932", "H2127": "H2112", "H2402": "H2409", "H2598": "H2597",
+        "H2901": "H2908", "H3034": "H3029", "H3063": "H3061", "H3116": "H3202", "H3442": "H3443", "H3605": "H3606",
+        "H3860": "H3861", "H3915": "H3916", "H3956": "H3961", "H4256": "H4255", "H4438": "H4437", "H4480": "H4481",
+        "H4962": "H4193", "H4994": "H586", "H5019": "H5020", "H5105": "H5094", "H5664": "H5665", "H5704": "H5705", "H5825": "H5824",
+        "H5920": "H5954", "H5921": "H5922", "H6240": "H6236", "H7623": "H7624", "H8064": "H8065", "H8150": "H8133", "H8208": "H8209",
+        "H8346": "H8361", "H8646": "H8648",
+    ]
+
+    static func isInAramaic(book: Int, chapter: Int, verse: Int) -> Bool {
+        switch (book, chapter, verse) {
+        case (1, 31, 47), (24, 10, 11): true // two words of Labán, and a verse of Jeremías
+        case (15, 4, 8...), (15, 5, _), (15, 6, ...18), (15, 7, 12...26): true // Esdras: the letters of the kings
+        case (27, 2, 4...), (27, 3...7, _): true // Daniel
+        default: false
+        }
+    }
+
     /// `stays`: the verses in which the printed number is the right one, or nothing confirms the other.
     static let table: [String: (meant: String, stays: Set<Int>)] = Dictionary(uniqueKeysWithValues: list.split(separator: "\n").map { line in
         let parts = line.split(separator: " ")
-        let stays = parts.dropFirst(2).map { verse in
-            let place = verse.split(separator: ".").compactMap { Int($0) }
-            return key(place[0], place[1], place[2])
-        }
-        return ("H\(parts[0])", ("H\(parts[1])", Set(stays)))
+        return ("H\(parts[0])", ("H\(parts[1])", Set(parts.dropFirst(2).compactMap(place))))
     })
+
+    /// By verse: the numbers printed for another one in that verse, and the one meant.
+    static let inVerse: [Int: [String: String]] = {
+        var all: [Int: [String: String]] = [:]
+        for line in verseList.split(separator: "\n") {
+            let parts = line.split(separator: " ")
+            let printed = "H\(parts[0])"
+            var meant = ""
+            for part in parts.dropFirst() {
+                if let verse = place(part) { all[verse, default: [:]][printed] = meant } else { meant = "H\(part)" }
+            }
+        }
+        return all
+    }()
+
+    /// By the number printed: the words of the interlinear that have another one, and that. (With its verse
+    /// behind it, «אֵל 1019008», where the word has it there only.)
+    static let inWord: [String: [String: String]] = wordList.split(separator: "\n").reduce(into: [:]) { all, line in
+        let parts = line.split(separator: " "), words = parts.dropFirst(2).filter { place($0) == nil }, places = parts.compactMap(place)
+        for word in words.map({ $0.replacingOccurrences(of: "_", with: " ") }) {
+            for key in places.isEmpty ? [word] : places.map({ "\(word) \($0)" }) { all["H\(parts[0])", default: [:]][key] = "H\(parts[1])" }
+        }
+    }
+
+    /// «1.31.54» as a key, and nothing for a number.
+    private static func place(_ text: Substring) -> Int? {
+        let parts = text.split(separator: ".").compactMap { Int($0) }
+        return parts.count == 3 ? key(parts[0], parts[1], parts[2]) : nil
+    }
 
     private static func key(_ book: Int, _ chapter: Int, _ verse: Int) -> Int { (book * 1000 + chapter) * 1000 + verse }
 
@@ -51,7 +148,8 @@ enum StrongSlips {
         362 352 2.15.27 2.16.1 4.33.9 4.33.10
         402 398 1.1.29 1.1.30 1.6.21 1.9.3 2.16.15 3.11.39 3.25.6 24.12.9 26.15.4 26.15.6 26.21.32 26.23.37 26.29.5 26.34.5 \
         26.34.8 26.34.10 26.35.12 26.39.4 27.7.7 27.7.19
-        425 424 1.36.41 11.16.6 11.16.8 11.16.13 11.16.14 12.15.30 12.17.1 12.18.1 12.18.9 13.1.52 13.4.15 13.9.8
+        425 424 1.36.41 9.17.2 9.17.19 9.21.9 11.16.6 11.16.8 11.16.13 11.16.14 12.15.30 12.17.1 12.18.1 12.18.9 13.1.52 13.4.15 \
+        13.9.8
         523 3816 1.25.16 4.25.15 19.117.1
         536 535 19.6.2
         641 646 4.34.23
@@ -86,7 +184,7 @@ enum StrongSlips {
         2678 2671 9.20.36 9.20.37 9.20.38 12.9.24
         2699 2691 5.2.23
         2780 2778 13.2.51
-        2794 2790 1.4.22
+        2794 2790 1.4.22 11.7.14
         2895 2896 4.11.18 4.24.1 4.24.5 5.5.33 5.15.16 5.19.13 9.16.16 9.16.23 9.20.12 11.8.18 12.10.30 13.13.2 14.6.8 16.2.5 \
         16.2.7 17.1.19 17.3.9 17.5.4 17.5.8 17.7.3 19.119.68 19.125.4 22.4.10 26.33.32 26.36.11
         2984 977 10.5.15 13.3.6 13.14.5
@@ -124,6 +222,7 @@ enum StrongSlips {
         4907 4908 15.7.15
         5093 1961 33.2.4
         5103 5104 15.4.10 15.4.11 15.4.16 15.4.17 15.4.20 15.5.3 15.5.6 15.6.6 15.6.8 15.6.13 15.7.21 15.7.25 27.7.10
+        5204 589 26.27.32
         5225 3559 10.6.6
         5226 5227 2.14.2 26.46.9
         5325 5324 7.3.22
@@ -160,13 +259,13 @@ enum StrongSlips {
         7613 5375 1.4.7 1.49.3 3.13.2 3.13.10 3.13.19 3.13.28 3.13.43 3.14.56 18.13.11 18.31.23 18.41.25 19.62.4 35.1.7
         7659 7651 1.4.15 1.4.24 10.21.9 19.12.6 19.79.12 20.6.31 23.30.26
         7674 3427 2.21.19 10.23.7 20.20.3 23.30.7
-        7675 3427 10.23.7 11.10.19 30.6.3
+        7675 3427 10.23.7 11.10.19 14.9.18 25.3.63 30.6.3 31.1.3
         7729 7725 23.30.15
         7763 8104 12.12.21 13.7.32
         7788 7793 9.18.6 18.33.27 22.4.8 23.57.9 26.27.25
         7792 7791 15.4.12 15.4.13 15.4.16
         7851 7848 4.25.1 6.2.1 6.3.1 29.3.18 33.6.5
-        8076 8074 24.12.11 27.9.17
+        8076 8074 10.13.20 24.12.11 25.1.13 25.3.11 26.36.4 27.9.17
         8086 8085 6.15.26 27.3.5 27.3.7 27.3.10 27.3.15 27.5.14 27.5.16 27.5.23 27.6.14 27.7.27
         8090 8085 6.15.26
         8093 8085 10.13.3 10.13.32

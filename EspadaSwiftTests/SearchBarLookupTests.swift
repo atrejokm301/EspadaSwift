@@ -13,7 +13,7 @@ final class SearchBarLookupTests: XCTestCase {
     private var store: ModuleStore!
     /// A search saves the study word and dictionary; put back what the host app had.
     private static let savedKeys = [
-        "espada.selectedWord", "espada.strongCode", "espada.dictionary", "espada.dictionary.filename",
+        "espada.selectedWord", "espada.strongCode", "espada.lookedUpAlone", "espada.dictionary", "espada.dictionary.filename",
         ModulePositionMemory.storageKey,
     ]
     private var savedDefaults: [String: Any] = [:]
@@ -138,13 +138,30 @@ final class SearchBarLookupTests: XCTestCase {
     }
 
     /// The bug behind the request: the Índice finds «justificacion», Buscar said «Sin entrada»
-    /// (accent spellings are expanded only up to 16, and SQLite NOCASE folds only A–Z).
+    /// (accent spellings were expanded only up to 16, and SQLite NOCASE folds only A–Z).
     func test_typedWordWithoutAccents_findsTheAccentedTopic() async throws {
-        let dict = try makeModule("dic.dcti", table: "Dictionary", dictionaryRows)
+        let dict = try makeModule("dic.dcti", table: "Dictionary", dictionaryRows + [("CORAZON", "<p>El centro.</p>"), ("Fe", "<p>Confianza.</p>")])
         let s = try await searched(dict, store: store, word: "justificacion")
         XCTAssertEqual(s.dictionaryResults.map(\.topic), ["JUSTIFICACIÓN"])
         XCTAssertNil(s.dictionaryError)
         XCTAssertEqual(s.selectedWord, "justificación", "the study word takes the dictionary's accents")
+        // But a word loses none to it, and keeps its small letters.
+        for (word, topic) in [("corazón", "CORAZON"), ("fe", "Fe")] {
+            let s = try await searched(dict, store: store, word: word)
+            XCTAssertEqual(s.dictionaryResults.map(\.topic), [topic])
+            XCTAssertEqual(s.selectedWord, word)
+        }
+    }
+
+    /// Two accents missing: the search guesses only one, and the index finds the rest.
+    func test_typedWordWithoutBothOfItsAccents_isFoundByTheIndex() async throws {
+        let dict = try makeModule("dic.dcti", table: "Dictionary", dictionaryRows + [("ANDRÉS PÉREZ", "<p>Un nombre.</p>")])
+        let s = try await searched(dict, store: store, word: "andres perez")
+        XCTAssertEqual(s.dictionaryResults.map(\.topic), ["ANDRÉS PÉREZ"])
+        XCTAssertEqual(s.selectedWord, "andrés pérez")
+        s.selectionSource = .navigation
+        await s.reloadDictionary()
+        XCTAssertEqual(s.dictionaryResults.map(\.topic), ["ANDRÉS PÉREZ"], "and after a verse move without it")
     }
 
     /// Review finding: a verse move reloads under `.navigation` (and a relaunch restores the
@@ -207,15 +224,24 @@ final class SearchBarLookupTests: XCTestCase {
         XCTAssertTrue(s.dictionaryError?.hasPrefix("Sin entrada") == true)
     }
 
-    /// Bible word taps keep their own path (spelling probes + Strong bridge): a tapped «amó»
+    /// Bible word taps keep their own path (the search + Strong bridge): a tapped «amó»
     /// must never open «Amo».
     func test_wordTap_doesNotUseTheIndexFallback() async throws {
-        let dict = try makeModule("dic.dcti", table: "Dictionary", dictionaryRows)
+        let dict = try makeModule("dic.dcti", table: "Dictionary", dictionaryRows + [("AMO", "<p>El dueño.</p>")])
         let s = session(dict, store: store)
-        s.selectedWord = "justificacion"
+        s.selectedWord = "amó"
         s.selectionSource = .wordTap
         await s.reloadDictionary()
-        XCTAssertTrue(s.dictionaryResults.isEmpty)
+        XCTAssertEqual(s.dictionaryResults.map(\.topic), [])
+        XCTAssertEqual(s.selectedWord, "amó")
+        // Typed, it may: the Índice shows it, too.
+        let typed = try await searched(dict, store: store, word: "amó")
+        XCTAssertEqual(typed.dictionaryResults.map(\.topic), ["AMO"])
+
+        // A Bible printed without accents has the word all the same, and it stays as it is there.
+        s.selectedWord = "justificacion"
+        await s.reloadDictionary()
+        XCTAssertEqual(s.dictionaryResults.map(\.topic), ["JUSTIFICACIÓN"])
         XCTAssertEqual(s.selectedWord, "justificacion")
     }
 

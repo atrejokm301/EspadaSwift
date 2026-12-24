@@ -1034,6 +1034,44 @@ final class BookSpreadRenderTests: XCTestCase {
         }
     }
 
+    func test_tapOnANumberPrintedForAnother_opensTheOneMeant() {
+        // «Pan» has the number of «luchar» in Génesis 31:54 of the interlinear, and «su madre dijo» twice that
+        // of «decir». The text stays as it is printed; the entry is the right one, from the word and from the number.
+        keepingSettings {
+            let session = StudySession(), store = ModuleStore()
+            defer { withExtendedLifetime(store) {} }
+            session.store = store
+            session.book = 1
+            session.chapter = 31
+            session.chapterVerses = ModuleStore.verseRows([
+                (verse: 54, scripture: "<heb>לֶחֶם</heb>1 <num>H3901</num>:NCcSMN <blu>pan;</blu> <heb>אִמּ</heb>2 <num>H559</num>:NCcSFS <blu>madre</blu> <heb>אָמַר</heb>3 <num>H559</num>:VqAsSM3 <blu>dijo</blu> <heb>לֹא</heb>4 <num>H1</num>:XN <blu>•</blu>"),
+            ])
+            session.selectVerse(54)
+            let words = session.selectedVerseTokens.filter { $0.kind == .word }, numbers = session.selectedVerseTokens.filter { $0.kind == .strong }
+            XCTAssertEqual(numbers.map(\.text), ["H3901", "H559", "H559", "H1"], "as printed")
+            XCTAssertEqual(words.map(\.strongCodes), [["H3899"], ["H517"], ["H559"]])
+
+            session.tapWord(words[1], verseNumber: 54)
+            XCTAssertEqual(session.strongCode, "H517")
+            XCTAssertNil(session.wordLink, "a word shows no number")
+            session.tapStrong(numbers[0].text, verseNumber: 54, token: numbers[0])
+            XCTAssertEqual(session.strongCode, "H3899")
+            XCTAssertEqual(session.selectedWord?.lowercased(), "pan")
+            XCTAssertTrue(session.isStudied(numbers[0]))
+            XCTAssertEqual(session.wordLink?.sentence, "El número impreso aquí, H3901, es de otra palabra.")
+            XCTAssertEqual(session.lexiconStudyContext.relatedSpanish.map { $0.lowercased() }, ["pan"])
+            session.tapStrong(numbers[2].text, verseNumber: 54, token: numbers[2])
+            XCTAssertEqual(session.strongCode, "H559")
+            XCTAssertNil(session.wordLink)
+            session.tapStrong(numbers[3].text, verseNumber: 54, token: numbers[3])
+            XCTAssertEqual(session.strongCode, "H3808")
+            XCTAssertNil(session.selectedWord)
+            XCTAssertEqual(session.wordLink?.sentence, "El número impreso aquí, H1, es de otra palabra.", "without Spanish too")
+            session.tapStrong("H3901")
+            XCTAssertEqual(session.strongCode, "H3901", "from elsewhere it is itself")
+        }
+    }
+
     func test_tapOnANumberWithoutSpanish_namesNoNeighbour() {
         // The interlinear prints «•» where Spanish leaves a Hebrew word out (H853). A tap on its
         // number showed the word before it, or the last one tapped.
@@ -1219,7 +1257,7 @@ final class BookSpreadRenderTests: XCTestCase {
         control.frame = CGRect(x: 0, y: 0, width: 300, height: 200)
         control.rootViewController = UIHostingController(rootView: Text("Texto de prueba.").textSelection(.enabled))
         control.isHidden = false
-        spin(seconds: 1)
+        spin(seconds: 10) { !selectionLayers(in: control).isEmpty }
         XCTAssertFalse(selectionLayers(in: control).isEmpty, "a selectable text carries a selection layer: the check can see one")
         close(control)
 

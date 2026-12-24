@@ -94,9 +94,9 @@ struct EspadaApp: App {
                 voice.goOnWithDownload()
                 explainer.goOnWithDownload()
                 await store.ensurePreferredSpanishBibles()
-                // Family build: «Hijo» (G3588 G5207) needs this index to open υἱός rather than
-                // the article, so have it ready before the first word tap on a new phone.
-                if store.hasBundledModules, store.seedProblem == nil {
+                // The Hebrew and Greek inside the entries of every tab open by this index, and «Hijo»
+                // (G3588 G5207) υἱός rather than the article: ready before the first tap.
+                if store.seedProblem == nil {
                     store.ensureStrongIndex(
                         interlinearPath: StrongResolve.rankedInterlinearModules(store.modules(of: .bible)).first?.path
                     )

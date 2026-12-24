@@ -77,7 +77,9 @@ enum StudyLinkParser {
     /// Resolves a Hebrew/Greek word to a Strong's code, so original-script words inside a
     /// definition can be tapped. Supplied by the caller because it needs the index;
     /// `nil` keeps this parser pure and leaves script runs as plain text.
-    typealias ScriptResolver = (String) -> String?
+    /// (`printed`: the number that stands behind the word, «( רָעָה , H7462 )». `isAlone`: no other word of its
+    /// language stands beside it.)
+    typealias ScriptResolver = (_ word: String, _ printed: String?, _ isAlone: Bool) -> String?
 
     /// Build an AttributedString with tappable Strong + verse links.
     /// Verse references are rewritten with the app's book names (`BibleBooks.appReference`),
@@ -89,6 +91,7 @@ enum StudyLinkParser {
         linkColor: Color,
         scriptResolver: ScriptResolver? = nil
     ) -> AttributedString {
+        let plain = keepingNumbersInPlace(plain)
         let scanEnd = plain.index(plain.startIndex, offsetBy: maxLinkScanChars, limitedBy: plain.endIndex)
             ?? plain.endIndex
         let scanSource = String(plain[..<scanEnd])
@@ -128,6 +131,30 @@ enum StudyLinkParser {
         return attr
     }
 
+    /// A number behind a Hebrew word that goes with what comes after it, «עָלָה , 2R 2:11», is drawn on the other
+    /// side of that word, «2 ,עָלָהR 2:11», unless a mark that is not seen, U+200E, stands before it. (A count
+    /// that ends its line, «גנב (13)», is right as it is.)
+    static func keepingNumbersInPlace(_ text: String) -> String {
+        numberBehindHebrew?.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "$0\u{200E}") ?? text
+    }
+
+    private static let numberBehindHebrew = try? NSRegularExpression(
+        pattern: #"[\u05D0-\u05EA\uFB1D-\uFB4F][^\p{L}\p{N}\r\n]{0,16}(?=\d[^\p{L}\r\n]{0,24}(?![\u05D0-\u05EA\uFB1D-\uFB4F])\p{L})"#
+    )
+
+    /// Two letters or more, with their marks (Thayer's prints the accents as characters of their own). A maqaf
+    /// ties two words, «עַל־פְּנֵי», and after a hyphen stands an ending: «-ους». With each come (1) what is between
+    /// it and a word that stands right behind it, and (2) the number printed for it. (Every module prints it
+    /// behind the word, one with a mark between that is not seen, U+200E. How the word is said may stand there
+    /// too, but only after a bracket: «( חֲזוֹת ) ḥăzôt H2379», and not «παραγίνομαι From G3844».)
+    private static let scriptWord: String = {
+        let letters = #"\u05D0-\u05F4\uFB1D-\uFB4F\u0370-\u037D\u037F-\u0386\u0388-\u03FF\u1F00-\u1FFF"#, marks = #"\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7\u0300-\u036F"#
+        let word = #"(?<![-~\u2010-\u2013\#(letters)\#(marks)])[\#(letters)][\#(letters)\#(marks)]+"#
+        let next = #"(?:(?=([ \u00A0]?[-\u05BE]?[ \u00A0]?)[\#(letters)]))?"#
+        let number = #"(?:(?=(?:[\s\u200E\u200F,.()\[\]]{1,5}|\s{0,3}\)\s{0,3}[^\s\d()\[\],.;:]{1,24}\s{1,3})([HG]\d{1,5})(?!\d)))?"#
+        return word + next + number
+    }()
+
     static func findLinks(in plain: String) -> [StudyLink] {
         findMatches(in: plain, scriptResolver: nil).compactMap(\.link)
     }
@@ -142,13 +169,18 @@ enum StudyLinkParser {
         // resolved are simply not linked, so an unknown word still reads normally.
         if let scriptResolver,
            let re = try? NSRegularExpression(
-               pattern: "[\u{0590}-\u{05FF}\u{FB1D}-\u{FB4F}\u{0370}-\u{03FF}\u{1F00}-\u{1FFF}]{2,}",
+               pattern: scriptWord,
                options: []
            ) {
             let ns = NSRange(plain.startIndex..., in: plain)
+            var nextWord: Int?
             re.enumerateMatches(in: plain, options: [], range: ns) { result, _, _ in
                 guard let result, let range = Range(result.range, in: plain) else { return }
-                guard let code = scriptResolver(String(plain[range])) else { return }
+                let word = String(plain[range]), gap = Range(result.range(at: 1)), wasBesideIt = nextWord == result.range.location
+                nextWord = gap?.upperBound
+                let printed = Range(result.range(at: 2), in: plain).map { StrongNormalizer.normalize(String(plain[$0])) }
+                    .flatMap { $0.hasPrefix(HebrewText.isHebrew(word) ? "H" : "G") ? $0 : nil }
+                guard let code = scriptResolver(word, printed, gap == nil && !wasBesideIt) else { return }
                 matches.append(Match(range: range, link: .strong(code)))
             }
         }

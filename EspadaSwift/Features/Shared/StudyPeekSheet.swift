@@ -98,18 +98,37 @@ struct StudyPeekView: View {
                     }
 
                 case .strong(let code):
-                    Text(code)
-                        .font(themes.titleFont)
-                        .foregroundStyle(themes.theme.accentInk)
+                    // The word beside its number, as over an entry opened from the index: half the
+                    // screen ends above the definition, which begins with it.
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(code)
+                            .font(themes.titleFont)
+                            .foregroundStyle(themes.theme.accentInk)
+                        if let word = strongEntry?.originalScript, !word.isEmpty {
+                            Text(word)
+                                .font(BiblicalScriptFont.body(size: themes.bodyFontSize + 6))
+                                .foregroundStyle(themes.theme.primaryText)
+                        }
+                    }
+                    if let sound = strongEntry?.pronunciation, !sound.isEmpty {
+                        Text(sound)
+                            .font(.system(size: max(15, themes.bodyFontSize - 1), weight: .semibold, design: .serif))
+                            .italic()
+                            .foregroundStyle(themes.theme.secondaryText)
+                            .accessibilityLabel("Pronunciación: \(sound)")
+                    }
                     // The number's Spanish, also when the lexicon in use has no entry for it.
                     StrongRenderingsRow(code: code, currentLexiconPath: session.activeLexiconPath)
                     if let entry = strongEntry {
-                        Text(entry.topic)
-                            .font(themes.headlineFont)
-                            .foregroundStyle(themes.theme.primaryText)
+                        if TaggedTwin.normalize(entry.topic) != TaggedTwin.normalize(code) {
+                            Text(entry.topic)
+                                .font(themes.headlineFont)
+                                .foregroundStyle(themes.theme.primaryText)
+                        }
                         Divider().overlay(themes.theme.hairline)
                         // Nested links inside the popup definition
                         LinkableEntryText(plain: entry.plain, long: entry.long, onLink: onLink)
+                            .environment(\.entryStrong, code)
                     } else {
                         Text("No hay entrada de léxico para \(code) con el módulo actual. Elija un léxico Strong en el menú (punto verde).")
                             .font(themes.bodyFont)
@@ -220,6 +239,11 @@ enum StudyPeek: Identifiable, Hashable {
     }
 }
 
+extension EnvironmentValues {
+    /// The Strong number whose entry this is, for the Hebrew and Greek words in it.
+    @Entry var entryStrong: String?
+}
+
 /// Study text with tappable Strong numbers and Bible references.
 /// Latin uses the selected reading font; Hebrew/Greek → Libertinus Serif only.
 struct LinkableStudyText: View {
@@ -228,6 +252,7 @@ struct LinkableStudyText: View {
     @Environment(\.litPhrase) private var litPhrase
     let plain: String
     var onLink: (StudyLink) -> Void
+    @Environment(\.entryStrong) private var entryStrong
 
     var body: some View {
         Text(displayAttributed)
@@ -252,7 +277,7 @@ struct LinkableStudyText: View {
             linkColor: themes.theme.accentInk,
             // Hebrew/Greek printed inside a definition becomes tappable wherever the
             // form index can name a Strong's code for it.
-            scriptResolver: { store.strong(forOriginalForm: $0) }
+            scriptResolver: { store.strong(forOriginalForm: $0, printed: $1, entry: $2 ? entryStrong : nil) }
         )
         // References are rewritten in the app's language, so the fonts are laid over the
         // text actually shown, not the module's original.

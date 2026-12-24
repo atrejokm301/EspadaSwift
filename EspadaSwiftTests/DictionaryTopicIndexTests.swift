@@ -239,7 +239,8 @@ final class DictionaryTopicIndexTests: XCTestCase {
 
     func testPreviewsShowLemmaTransliterationAndGlosses() throws {
         let g25 = #"<p><grk><blu><b>&#x1F00;&gamma;&alpha;&pi;&#x03AC;&omega;</b></blu></grk></p><p><span style="color:#000080;font-weight:bold;">agapao</span></p><p>tal vez de algo; <i>amar</i> (en sentido social o moral): <span style="color:#800000;">amado, amada, amar, amor.</span></p>"#
-        let path = try makeLexicon([("G25", g25), ("G26", "")])
+        let h1 = "<p><heb><blu>אָב</blu></heb></p><p>1) Padre (<ref>Gén 2:24</ref>).</p>"
+        let path = try makeLexicon([("G25", g25), ("G26", ""), ("H1", h1)])
         let db = try ModuleDatabase(path: path)
         let rows = DictionaryTopicIndex(topics: try db.allTopics(prefer: "lexicon")).rows
         let previews = try db.topicPreviews(rowids: rows.map(\.rowid) + [99_999], prefer: "lexicon")
@@ -248,5 +249,7 @@ final class DictionaryTopicIndexTests: XCTestCase {
         XCTAssertTrue(p25.summary.contains("am"), p25.summary)
         XCTAssertEqual(previews[rows[1].rowid], .empty, "an empty article")
         XCTAssertEqual(previews[99_999], .empty, "a row that is gone is not asked again")
+        let father = try XCTUnwrap(previews[rows[2].rowid]?.summary)
+        XCTAssertTrue(father.hasPrefix("אָב \u{200E}1) Padre"), "in one line the number would go to the other side of the word: \(father)")
     }
 }

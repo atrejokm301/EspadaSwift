@@ -136,10 +136,11 @@ struct CommentaryView: View {
                 Section {
                     StudyContextCard(
                         locationLabel: session.locationLabel,
-                        spanishWord: session.selectedWord.flatMap {
+                        word: session.lookedUp.word.flatMap {
                             StrongResolve.isPlausibleSpanishGloss($0) ? $0 : nil
                         },
-                        strongCode: session.lexiconStrongForSearchBar,
+                        wordLabel: session.label(ofWord: session.lookedUp.word),
+                        strongCode: session.lookedUp.number,
                         subtitle: commentaryScopeSummary
                     )
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))

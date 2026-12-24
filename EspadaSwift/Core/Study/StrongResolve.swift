@@ -49,6 +49,8 @@ struct InterlinearToken: Equatable, Hashable, Sendable {
     var bare: Bare?
     /// Which words of the original it is, as the interlinear counts them.
     var places: [Int] = []
+    /// Those words as it writes them, and the grammar tag of each.
+    var scripts: [String] = [], tags: [String] = []
     /// Those are several words, and not one with what is written on to it.
     var isSeveral = false
 
@@ -402,7 +404,7 @@ enum StrongResolve {
             if strongs.isEmpty {
                 tokens.append(InterlinearToken(
                     spanish: spanish, strongs: [], greek: "", translit: "", before: grey.on,
-                    bare: bare(ungreyed, original), places: original.places, isSeveral: original.isSeveral
+                    bare: bare(ungreyed, original), places: original.places, scripts: original.scripts, tags: original.tags, isSeveral: original.isSeveral
                 ))
                 prevBluEnd = fullRange.upperBound
                 continue
@@ -429,6 +431,8 @@ enum StrongResolve {
                 translit: translit,
                 before: grey.on,
                 places: original.places,
+                scripts: original.scripts,
+                tags: original.tags,
                 isSeveral: original.isSeveral
             ))
             prevBluEnd = fullRange.upperBound
@@ -548,10 +552,12 @@ enum StrongResolve {
         let matches = numRe.matches(in: text, options: [], range: ns)
         guard !matches.isEmpty else { return [] }
 
+        let hasGrammar = hasGrammarAfterNumbers(text)
+
         var tokens: [InterlinearToken] = []
         var prevEnd = text.startIndex
-        /// The number before this one went to a word: one right after it is the same word's.
-        var hasWord = false
+        /// The number before this one was taken: one right after it is the same word's.
+        var isTaken = false
 
         for match in matches {
             guard let fullRange = Range(match.range, in: text),
@@ -562,12 +568,14 @@ enum StrongResolve {
             let before = String(text[prevEnd..<fullRange.lowerBound])
             prevEnd = fullRange.upperBound
             if before.allSatisfy(\.isWhitespace) {
-                if hasWord { tokens[tokens.count - 1].strongs.append(code) }
+                if isTaken { tokens[tokens.count - 1].strongs.append(code) }
                 continue
             }
-            let spanish = lastSpanishWord(in: before)
-            hasWord = !spanish.isEmpty && isPlausibleSpanishGloss(spanish)
-            guard hasWord else { continue }
+            // «te envío, <num>H595</num> RFSC1, VqAvSM-S <num>H7971</num>»: in the verse, but no word says of which it is.
+            let isWithoutWord = hasGrammar && isGrammar(before)
+            let spanish = isWithoutWord ? "" : lastSpanishWord(in: before)
+            isTaken = isWithoutWord || isPlausibleSpanishGloss(spanish)
+            guard isTaken else { continue }
 
             tokens.append(InterlinearToken(
                 spanish: spanish,
@@ -577,6 +585,25 @@ enum StrongResolve {
             ))
         }
         return tokens
+    }
+
+    /// «RV1960+» writes the grammar after the number («en <num>H125</num> PB <num>H7146</num>»): «casa»,
+    /// «cierto» and «sucedió» were found in its «CA», «CI» and «S».
+    static func hasGrammarAfterNumbers(_ raw: String) -> Bool {
+        let after = afterNumber?.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)) ?? []
+        return 2 * after.count { $0.range(at: 1).location != NSNotFound } > after.count
+    }
+
+    /// What follows a number, if it is text; 1 if it is a code.
+    private static let afterNumber = try? NSRegularExpression(pattern: #"</num>\s*(?:((?:[B-DF-NP-XZ]|[A-Z][A-Za-z]?[A-Z0-9][A-Za-z0-9]*)(?![\p{L}\p{N}]))|[^<\s])"#)
+
+    /// Nothing but codes, with commas, or the «•» of a word that was left untranslated.
+    private static func isGrammar(_ chunk: String) -> Bool {
+        let words = chunk.split { !$0.isLetter && !$0.isNumber && $0 != "-" }.filter { $0.contains(where: \.isLetter) }
+        return words.allSatisfy { word in
+            word.unicodeScalars.allSatisfy(\.isASCII) && word.first!.isUppercase
+                && (word.count == 1 && !"AEOY".contains(word.first!) || word.dropFirst().contains { $0.isUppercase || $0.isNumber } || isMorphologyCode(String(word)))
+        }
     }
 
     /// Last plausible Spanish word in a chunk (skips morphology codes, bare punctuation).
@@ -645,17 +672,17 @@ enum StrongResolve {
     /// Last `<grk>` or `<heb>` in the chunk, without the order digits (`τὸν4 Ἀμιναδάβ5` → `τὸν Ἀμιναδάβ`).
     private static func lastOriginalScript(in before: String) -> String {
         guard let re = try? NSRegularExpression(
-            pattern: #"(?is)<(?:grk|heb)(?:\s[^>]*)?>(.*?)</(?:grk|heb)>"#,
+            pattern: #"(?is)<(?:grk|heb)(?:\s[^>]*)?>(.*?)</(?:grk|heb)>([^<]*)"#,
             options: []
         ) else { return "" }
         let ns = NSRange(before.startIndex..., in: before)
         var last = ""
         re.enumerateMatches(in: before, options: [], range: ns) { match, _, _ in
             guard let match, match.numberOfRanges > 1,
-                  let r = Range(match.range(at: 1), in: before) else { return }
+                  let r = Range(match.range(at: 1), in: before), let sounds = Range(match.range(at: 2), in: before) else { return }
             var inner = cleanInline(String(before[r]))
             inner.removeAll(where: \.isNumber)
-            last = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+            last = ModuleTextRepair.restoreGreekCapitals(inner.trimmingCharacters(in: .whitespacesAndNewlines), sounds: before[sounds])
         }
         return last
     }
@@ -706,24 +733,22 @@ enum StrongResolve {
         chooseTokens(probes: [word], wordIndex: wordIndex, tokens: tokens)
     }
 
-    /// Try several surface forms (original, folded, stems) — plain RV1960 vs iRV glosses.
+    /// Try several surface forms (the word itself first, folded, stems) — plain RV1960 vs iRV glosses.
+    /// `isTyped`: by the reader, who may have left an accent out, or put one too many.
     static func chooseTokens(
         probes: [String],
         wordIndex: Int?,
-        tokens: [InterlinearToken]
+        tokens: [InterlinearToken],
+        isTyped: Bool = false
     ) -> [InterlinearToken] {
         guard !tokens.isEmpty else { return [] }
 
         var bestScore = 0
         var scored: [(Int, Int, InterlinearToken)] = [] // score, index, token
 
+        let bare = probes.first.map(normalizeLemma) ?? ""
         for (i, tok) in tokens.enumerated() {
-            var sc = 0
-            for probe in probes {
-                let p = probe.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !p.isEmpty else { continue }
-                sc = max(sc, scoreTokenMatch(word: p, spanish: tok.spanish))
-            }
+            let sc = score(probes, bare, tok.spanish, isTyped: isTyped)
             if sc > 0 {
                 scored.append((sc, i, tok))
                 bestScore = max(bestScore, sc)
@@ -740,10 +765,6 @@ enum StrongResolve {
                     return [hit.1]
                 }
             }
-            // Require a real lexical match — low scores on short common words are noise.
-            if bestScore < 70 {
-                return []
-            }
             return tied.map(\.1)
         }
 
@@ -752,6 +773,43 @@ enum StrongResolve {
         // positional fallback produced wrong Strong codes (e.g. tap “mundo” → unrelated G#).
         return []
     }
+
+    /// How well a word of a map fits the tapped one, the first of `probes`: 100 for that very word, 0 where it may be another.
+    /// `bare`: the tapped one without accents.
+    private static func score(_ probes: [String], _ bare: String, _ spanish: String, isTyped: Bool) -> Int {
+        guard let word = probes.first, !bare.isEmpty, !isMorphologyCode(word), !isMorphologyCode(spanish) else { return 0 }
+        func isWritten(as other: String) -> Bool {
+            func letters(_ s: String) -> String { s.lowercased().precomposedStringWithCanonicalMapping.filter { $0.isLetter || $0.isNumber } }
+            return letters(word) == letters(other)
+        }
+        let isToldByAccent = !isTyped && toldByAccent.contains(bare)
+        if normalizeLemma(spanish) == bare { return isWritten(as: spanish) ? 100 : isToldByAccent ? 0 : 95 }
+        // «el» is no part of «él dijo».
+        let parts = spanish.split(whereSeparator: \.isWhitespace).map(String.init).filter { !isToldByAccent || normalizeLemma($0) != bare || isWritten(as: $0) }
+        // One of a phrase («misericordia» in «hacer misericordia»).
+        if !SmallWords.contains(bare), parts.contains(where: { normalizeLemma($0) == bare }) { return 90 }
+        // Require a real lexical match — low scores on short common words are noise.
+        let like = probes.map { scoreTokenMatch(word: $0, spanish: spanish) }.max() ?? 0
+        return like >= 70 && parts.contains { mayBe(word, bare, $0) } ? like : 0
+    }
+
+    /// Small words that are two, and only the accent tells which: «él», «el».
+    private static let toldByAccent: Set = ["aun", "como", "cual", "cuales", "cuando", "de", "donde", "el", "mas", "que", "quien", "quienes", "se", "si", "te"]
+
+    /// Whether a word that only begins like the tapped one may be a form of it. «Sal» is none of «salas», nor «pueblo» of «pues».
+    private static func mayBe(_ word: String, _ bare: String, _ other: String) -> Bool {
+        let there = normalizeLemma(other)
+        if there == bare { return true }
+        let (less, more) = bare.count < there.count ? (bare, there) : (there, bare)
+        guard SmallWords.contains(bare) == SmallWords.contains(there), others[less] != more else { return false }
+        if commonPrefixCount(bare, there) >= 4 || more == less + "s" || more == less + "es" { return true }
+        // A name written in another way: «Súa», «Súaj».
+        if word.first?.isUppercase == true, other.first?.isUppercase == true, more.dropLast() == less { return true }
+        return !Set(SpanishConjugation.infinitives(of: word)).isDisjoint(with: SpanishConjugation.infinitives(of: other))
+    }
+
+    /// What looks like a form of a word and is another one.
+    private static let others = ["dio": "dios", "toda": "todavia", "cama": "camara"]
 
     // MARK: Candidate interlinear ranking
 
@@ -1162,7 +1220,8 @@ enum StrongResolve {
         tokens: [InterlinearToken],
         interlinearPath: String,
         interlinearTitle: String,
-        wordProbes: [String] = []
+        wordProbes: [String] = [],
+        isTyped: Bool = false
     ) -> ResolveStrongsResult {
         // Typed/tapped Strong code → reverse lookup in this verse (Spanish + original)
         if let code = normalizeStrong(word) {
@@ -1187,7 +1246,7 @@ enum StrongResolve {
             probes.insert(word, at: 0)
         }
 
-        let chosen = chooseTokens(probes: probes, wordIndex: wordIndex, tokens: tokens.filter { !$0.strongs.isEmpty })
+        let chosen = chooseTokens(probes: probes, wordIndex: wordIndex, tokens: tokens.filter { !$0.strongs.isEmpty }, isTyped: isTyped)
         if chosen.isEmpty {
             let title = interlinearTitle.isEmpty ? "interlineal" : interlinearTitle
             return ResolveStrongsResult(

@@ -13,6 +13,8 @@ struct ModulePositionMemory: Codable, Equatable {
         var query: String
         /// Optional companion (e.g. Spanish word with a Strong code).
         var companion: String?
+        /// Where a word was from (`StudySession.WordSource`).
+        var source: String?
     }
 
     /// filename → last dictionary query (restored on module switch)

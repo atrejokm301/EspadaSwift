@@ -185,9 +185,10 @@ enum TaggedTwin {
     }
 
     /// What is written on to a word, or goes with it, and is never the one that says something:
-    /// articles, the object marker, pronouns, אֲשֶׁר and מִן.
+    /// articles, the object marker, pronouns, אֲשֶׁר and מִן, in Hebrew and Aramaic.
     static let attached: Set<String> = [
-        "G3588", "H853", "H834", "H4480", "H4481", "H587", "H589", "H595", "H859", "H1931", "H1992", "H2007", "H5204",
+        "G3588", "H853", "H834", "H4480", "H587", "H589", "H595", "H859", "H1931", "H1992", "H2007",
+        "H3487", "H1768", "H4481", "H586", "H576", "H607", "H608", "H1932", "H1994", "H581", "H5204",
         "G846", "G1473", "G1691", "G1698", "G1700", "G2248", "G2249", "G2254", "G2257", "G3165", "G3427", "G3450",
         "G4571", "G4671", "G4675", "G4771", "G5209", "G5210", "G5213", "G5216",
     ]
@@ -339,7 +340,8 @@ final class TaggedTwinResolver: @unchecked Sendable {
         ModuleFileSignature.of(path)
     }
 
-    /// The path of the tagged twin of `biblePath` among `bibles` (itself when it is tagged).
+    /// The path of the tagged twin of `biblePath` among `bibles` (itself when it is tagged). Not for
+    /// the main thread: the first time, it reads verses of every edition.
     func twin(for biblePath: String, among bibles: [ModuleInfo]) -> String? {
         let name = (biblePath as NSString).lastPathComponent
         let cands = bibles
@@ -370,10 +372,11 @@ final class TaggedTwinResolver: @unchecked Sendable {
         let entry = Entry(bible: bibleSig, candidates: candSig, twin: found.map { ($0 as NSString).lastPathComponent })
         lock.lock()
         memory[name] = entry
-        if let data = try? JSONEncoder().encode(memory) {
-            defaults.set(data, forKey: defaultsKey)
-        }
+        let data = try? JSONEncoder().encode(memory)
         lock.unlock()
+        // Without the lock: the screens that watch the settings are told of this at once, and it can
+        // wait for the main thread there.
+        if let data { defaults.set(data, forKey: defaultsKey) }
         return found
     }
 

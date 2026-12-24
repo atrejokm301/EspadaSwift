@@ -1097,7 +1097,7 @@ they open the prefix's own entry, or that of the word they go with, and a line o
   after it, and at the next launch too. The interlinear is now always first (`resolveInterlinearMapModule`). No measurement of single
   taps shows this one: in use it was worse than any count said.
 - **Measured** with the app's own code outside the app: 54 548 words of every 13th verse, with the 16 tagged maps of the full library, and
-  then the whole Bible (705 942 taps, by another session with its own judge). Of the words that say something, 614 surely open another
+  then the whole Bible (705 942 taps, by a second count with its own judge). Of the words that say something, 614 surely open another
   one's entry, under 1 in 1 000 taps; that was much the same before, so what is gained is in the small words and in those that opened
   nothing. A word is found in 15 to 42 ms and the entry is there in 0.07 to 0.44 s (simulator, debug build).
 - **Measured once more at the end, against beta 8**: 706 799 taps, the whole Reina-Valera 1960, with the numbers of RV1909+ as the judge.
@@ -1230,6 +1230,78 @@ Espada and «Espada Visual» on one phone: 633 modules, 8 GB, once. iOS keeps an
   scripts stop when the signed app does not have it.
 - If Espada is deleted and the beta stays, the common folder still holds every block: deleting modules in the beta then frees nothing.
 - Settings may count the clones as each app's own; the free space of the phone is what is true.
+
+## The right number and the right article — 2026-12-24, for beta build 12
+
+**Words of Bibles without numbers** (`WordNumbers`). A word that would open nothing in Léxico opens the number that the app works out from the
+whole Bible, compared with a Reina-Valera with numbers, and the card says so («Número deducido: la NVI usa «dichoso» para esta palabra hebrea en unos 26
+lugares.»). Only what is found in 3 places or more, and never a small word (`WordLink.Kind.deduced`).
+
+- **Where a map has the word, its number stands**, unless it is that of a word only like the tapped one («sierva» had that of «siervo»), or of another
+  word of the verse («plata» that of the gold): `WordNumbers.Match`. Of 74 800 words of LBLA 361 wrong numbers are right by that, and 33 right ones wrong.
+- **It learns from the first Reina-Valera whose numbers can be read** (`NumberStyle`). One «RV 1960+» of the full library has them as plain text («principio
+  H7225») and stands first by its name: nothing was learned from any. Another writes the grammar behind them, and has them a word or two late: that one is
+  asked last, whatever is looked for. **Try the choice of a module with the full library**, no test with two small ones showed this.
+- A Bible is learned once, 0.7 s after a chapter is shown (one only leafed past is not), in about a second; the table stays in Caches, 20 at most, and the
+  last four in memory. (Not in an `NSCache`: it loses everything when the app is left, and the chapter on the screen asks for no table again.)
+  A word tapped before that waits for it, without a limit: with one of 5 s a slow phone said «no se encontró» and opened the word a moment later. One that
+  a map has does not wait.
+- 10 802 words of 17 Bibles: 5 603 opened before, 8 024 now; 16 no longer do, nearly all with another word's number («para» with that of a bull, פַּר). A tap takes as long as it did.
+
+**Which word of a map is the one tapped** (`StrongResolve.score`, `mayBe`): the same but for an accent or a plural, one of a phrase, or a form of the same
+verb. «pues» opened the people, and «presentes» the grammar code «P». On a page «él» is not «el»; who types may leave the accent out (`isTyped`).
+
+**Words of Hebrew Bibles** (`HebrewText`, `ModuleStore.resolveHebrewAsync`) opened nothing. The interlinear prints the same words, so one gets the number of
+the same letters at the same place: 1 658 of 1 685. Where a verse is counted otherwise (psalm titles, Ex 8, Dn 4) five likely others are tried.
+
+**Numbers printed for another word**, where only some verses have them (`StrongSlipsInVerses`, 2 489) or only the Hebrew word tells (`StrongSlipsInWords`,
+1 515). In the Aramaic passages 43 Hebrew numbers are put for the Aramaic words. `StrongSlips` says how the lists were found; the witness is the Hebrew text
+tagged by STEP Bible (STEPBible.org, CC BY 4.0), of which only numbers are in the app. They are put right in the Bible being read, too. The number in the
+text stays as printed; tapped, it opens the one meant, and a line says so.
+
+**Hebrew and Greek words inside an entry** (`OriginalForms`, `StrongIndex.strong(forForm:printed:entry:)`). Of several numbers with the same letters the lowest
+won, and one Hebrew word in three opened another's entry. Now it is the number printed right behind the word, then that of the entry it stands
+alone in, then the one it has most often in the text. Hebrew 50.8 % right before, now 97.8 %; Greek 70.9 % and 98.8 %.
+
+- `entryStrong` (environment) has to be set wherever an entry is shown. The index is opened at launch on every build (`hasBundledModules` is gone).
+- **`StrongIndex.schemaVersion` is 3:** it is rebuilt once after the update, some 15 s in the background; until then those words are plain text.
+- A number behind a Hebrew word takes its direction: «עָלָה , 2R 2:11» was drawn «2 ,עָלָהR 2:11», in thousands of places of Tuggy and the Multiléxico.
+  A mark that is not seen (U+200E) goes before it, only in what is shown (`StudyLinkParser.keepingNumbersInPlace`).
+
+**The interlinear's text** (`ESwordText.stripInterlinearNotation`, `ModuleTextRepair.restoreGreekCapitals`, `restoreBlueAccents`): no grammar codes in the reading text
+(1 871 verses had some, two are left whose markup is broken), «Παῦλος» and not «Ραῦλος», and Spanish accents that were Hebrew letters.
+
+**A word in Diccionario** (`DictionarySearch`): one description of what is looked for, for the entries and for the green dots.
+
+- «fe», «ley», «luz», «paz», «rey», «día» opened nothing in the dictionaries that write «Fe», which are most. **SQLite makes one `IN` list of
+  `Topic = ? COLLATE NOCASE OR Topic = ? COLLATE NOCASE …` and forgets the NOCASE**, and `LIKE` knows capitals only of a–z. So every way of writing it is asked for.
+- The first step that finds is the answer: the word itself, its singular or plural; with an accent it may lack; what it is a form of; a heading that goes
+  on after it, but only with an ending of the same word (`Endings`: «salva» → «Salvación»). Before, «todo» opened «Todopoderoso» and «aquí» «Aquila».
+- **A form of a verb opens the verb** (`SpanishConjugation.infinitives(of:)`, the step `isVerb`), and then what comes from it: «dijo» «Decir», «pecaron»
+  «Pecar» and «Pecado». It goes by the endings of the past, the future and the like and knows no verbs, so what it gives («saler», for «salió») is good only
+  for being looked for. Of the present it has the irregular ones that are listed («puede»); a regular one goes by its beginning. «fue» is of two verbs.
+- `falseFriends` and `falseStarts` (words that only look like it) were read out of all 129 dictionaries of the full library. **Change a rule only with a list of every
+  answer that it changes**: each one that looked harmless took a good article away somewhere.
+- A form of a verb that is written like another heading (`lemma`): «vino» with a number of «venir» is no wine, «dan» no tribe, «era» is «ser». The card says
+  «Aquí, una forma de «venir»». And ordinary words that are somebody with a capital (`namesToo`): «quedar», «sacar», «peor», «sala».
+- Small words only as themselves. «sin», «son» and «sea» are small in Spanish and words in English: `wordSource` tells the Bible's language from its text.
+- Dictionaries with their entries under Strong numbers (Vine) open by the number of the word, and take one in their search field.
+- A word that a dictionary cannot have in its own language («garden», גַּן, or «jardín» where the Reina-Valera says «huerto») opens the article of the word that
+  the interlinear has there (`searchThere`), and the card says «En la Reina-Valera: «huerto»».
+- The index beside the article stands at the article that opened, «Venir» or in Vine G2064, and not where the word would go.
+- The dots ask for the same, in 0.07 to 0.18 s for all of them (before 0.2 to 0.9 s): no dot without an entry, no entry without a dot.
+
+**A word and a number that do not belong together are no pair** (`StudySession.alone`): G25 typed after «tierra» was shown as «tierra → G25».
+
+**An article keeps its place** when the reader goes to another verse and comes back: each tab reads again only what is another word, number, verse or
+module (`lastDictionaryKey`, `lastLexiconKey`, `lastCommentaryKey`). Before, a long one went back to its top at every verse.
+
+- **Left as it is:** a heading that a dictionary has under another spelling, and words of two letters that only look alike inside an entry.
+- **Not in the Mac app** (Espada3.7), which has the same queries and reads the same interlinear.
+- Tests: `DictionarySearchTests`, `SpanishConjugationTests`, `WordNumbersTests`, `StrongResolveTests`, `HebrewTextTests`, `OriginalScriptLinkTests`, `StrongSlipsTests`,
+  `TappedWordNumberTests`, `StudyTabsLayoutTests`. The old mistakes were put back once, and a test noticed each.
+
+---
 
 ## Suggested next steps (optional — user deferred some)
 

@@ -4,9 +4,11 @@ import Foundation
 /// little by themselves, so one is only looked for as the whole word it is, and in its place.
 enum SmallWords {
     /// `word`: in small letters, without accents. How long it is does not tell («fe» is none, and
-    /// «para» is), but in Greek and Hebrew, whose small words are not listed.
-    static func contains(_ word: String) -> Bool {
-        word.allSatisfy(\.isASCII) ? list.contains(word) : word.count <= 3
+    /// «para» is), but in Greek and Hebrew, whose small words are not listed. In English, three of the
+    /// Spanish ones are none.
+    static func contains(_ word: String, isEnglish: Bool = false) -> Bool {
+        if isEnglish, ["sea", "sin", "son"].contains(word) { return false }
+        return word.allSatisfy(\.isASCII) ? list.contains(word) : word.count <= 3
     }
 
     /// Of Spanish and of English.

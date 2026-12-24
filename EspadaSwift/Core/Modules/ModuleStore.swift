@@ -51,10 +51,10 @@ final class ModuleStore {
     private var strongIndex: StrongIndex?
     private var strongIndexTask: Task<Void, Never>?
 
-    /// Open the index, building it if the interlinear changed. Safe to call repeatedly —
+    /// Open the index, building it if the interlinear changed or a lexicon came. Safe to call repeatedly —
     /// a build already in flight is not restarted.
     ///
-    /// Built at `.utility` rather than on the interactive queue: it is a 4-second one-off
+    /// Built at `.utility` rather than on the interactive queue: it is a one-off of some 15 seconds
     /// that nothing is waiting on, and reading should stay smooth while it runs.
     @MainActor
     func ensureStrongIndex(interlinearPath: String?) {
@@ -63,40 +63,37 @@ final class ModuleStore {
             strongIndexState = .unavailable("No hay una Biblia interlineal instalada.")
             return
         }
+        // Lexicons contribute citation forms the interlinear never inflects.
+        let lexiconPaths = modules(of: .lexicon).filter { !$0.encrypted }.map(\.path)
+            + modules(of: .dictionary).filter { $0.hasStrongs && !$0.encrypted }.map(\.path)
 
         strongIndexTask = Task { [weak self] in
             guard let self else { return }
             let source = StrongIndex.Source(path: path)
             do {
-                let index = try await Task.detached(priority: .utility) {
-                    try StrongIndex(url: StrongIndex.defaultURL())
+                let (index, current) = try await Task.detached(priority: .utility) {
+                    let index = try StrongIndex(url: StrongIndex.defaultURL())
+                    return (index, index.isCurrent(for: source, lexicons: lexiconPaths) ? index.occurrenceCount : nil)
                 }.value
 
-                if index.isCurrent(for: source) {
+                if let current {
                     await MainActor.run {
                         self.strongIndex = index
-                        self.strongIndexState = .ready(occurrences: index.occurrenceCount)
+                        self.strongIndexState = .ready(occurrences: current)
                         self.strongIndexTask = nil
                     }
                     return
                 }
 
                 await MainActor.run { self.strongIndexState = .building(0) }
-                // Lexicons contribute citation forms the interlinear never inflects.
-                let lexiconPaths = await MainActor.run {
-                    self.modules(of: .lexicon).filter { !$0.encrypted }.map(\.path)
-                        + self.modules(of: .dictionary).filter { $0.hasStrongs && !$0.encrypted }.map(\.path)
-                }
                 let count = try await Task.detached(priority: .utility) {
-                    let occurrences = try index.rebuild(from: source) { fraction in
+                    try index.rebuild(from: source, lexicons: lexiconPaths) { fraction in
                         Task { @MainActor in
                             if case .building = self.strongIndexState {
                                 self.strongIndexState = .building(fraction)
                             }
                         }
                     }
-                    _ = try? index.indexLexiconHeadwords(paths: lexiconPaths)
-                    return occurrences
                 }.value
 
                 await MainActor.run {
@@ -115,8 +112,8 @@ final class ModuleStore {
 
     /// Strong's code for a Hebrew/Greek word, for linking original script inside prose.
     /// Returns nil until the index is built, so text simply renders unlinked meanwhile.
-    func strong(forOriginalForm form: String) -> String? {
-        strongIndex?.strong(forForm: form)
+    func strong(forOriginalForm form: String, printed: String?, entry: String?) -> String? {
+        strongIndex?.strong(forForm: form, printed: printed, entry: entry)
     }
 
     /// Every verse using this Strong's code, plus the true total when the list is capped.
@@ -405,11 +402,6 @@ final class ModuleStore {
 
     /// Shown in the Library when embedded modules could not be copied.
     private(set) var seedProblem: String?
-
-    /// True only in a family build, the one that embeds a starter set of modules.
-    var hasBundledModules: Bool {
-        Bundle.main.url(forResource: BundledModuleSeeder.folderName, withExtension: nil) != nil
-    }
 
     /// Family build: copy the embedded modules into the library once. Anything that could not
     /// be copied is reported in the Library and retried on the next launch.
@@ -788,7 +780,7 @@ final class ModuleStore {
     /// Resolve Spanish (or Strong) word → Strong’s + original script via interlinear modules.
     /// Runs SQLite + parse on the caller’s queue (use `resolveStrongsAsync` from UI).
     /// Strong codes reverse-lookup Spanish + Hebrew/Greek in the current verse.
-    /// `reading`: the verse's own words, and which of them was tapped.
+    /// `reading`: the verse's own words, and which of them was tapped. `isTyped`: by the reader, whose accents may be wrong.
     func resolveStrongs(
         bookNumber: Int,
         chapter: Int,
@@ -796,6 +788,7 @@ final class ModuleStore {
         word: String,
         wordIndex: Int?,
         reading: ReadingWord? = nil,
+        isTyped: Bool = false,
         interlinearModules: [ModuleInfo]
     ) throws -> ResolveStrongsResult {
         let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -814,8 +807,17 @@ final class ModuleStore {
             probes = [trimmed]
         }
 
-        let ranked = StrongResolve.rankedInterlinearModules(interlinearModules)
-        guard !ranked.isEmpty else {
+        let maps = StrongResolve.rankedInterlinearModules(interlinearModules)
+        // One whose numbers stand a word too late is asked last, whatever its name. (Each is looked at when its turn comes.)
+        var waiting = maps[...], late: [ModuleInfo] = []
+        func next() -> ModuleInfo? {
+            while let map = waiting.popFirst() {
+                if NumberStyle.of(map.path) != .late { return map }
+                late.append(map)
+            }
+            return late.isEmpty ? nil : late.removeFirst()
+        }
+        guard !maps.isEmpty else {
             return .empty(
                 word: trimmed,
                 note: "No hay mapa Strong (RV1960+ con números, o iRV 1960+). Impórtelo en Módulos — se usa en segundo plano mientras lee Reina Valera 1960."
@@ -833,7 +835,7 @@ final class ModuleStore {
         /// What an interlinear has for it in grey: the answer if no map has it as a word by itself.
         var added: ResolveStrongsResult?
 
-        for mod in ranked {
+        while let mod = next() {
             let title = mod.displayName.isEmpty ? mod.filename : mod.displayName
             let path = mod.path
 
@@ -890,7 +892,7 @@ final class ModuleStore {
             func own(_ found: ResolveStrongsResult) -> ResolveStrongsResult {
                 let code = reading.flatMap {
                     StrongResolve.ownNumber($0, found: found, lined: lined, in: tokens) {
-                        ranked.lazy.filter { $0.path != path && $0.filename.contains("1909") }.map { edition in
+                        maps.lazy.filter { $0.path != path && $0.filename.contains("1909") }.map { edition in
                             numbers((try? self.loadVerseRaw(modulePath: edition.path, book: bookNumber, chapter: chapter, verse: verse)) ?? "")
                         }.first { !$0.isEmpty } ?? []
                     }
@@ -909,7 +911,7 @@ final class ModuleStore {
                 ))
             }
             if let reading, let spoken = StrongResolve.spokenWith(reading, lined: lined, in: tokens) {
-                let others = Array(ranked.drop { $0.path != path }.dropFirst())
+                let others = Array(waiting) + late
                 var found = others.isEmpty ? .empty(word: trimmed, note: "") : try resolveStrongs(
                     bookNumber: bookNumber, chapter: chapter, verse: verse,
                     word: spoken.word, wordIndex: nil, interlinearModules: others
@@ -923,7 +925,8 @@ final class ModuleStore {
                 tokens: tapped.map { [$0] } ?? tokens,
                 interlinearPath: path,
                 interlinearTitle: title,
-                wordProbes: probes
+                wordProbes: probes,
+                isTyped: isTyped
             )
             // Accept hits that have Strong and/or original script (Spanish may be empty for • glosses)
             if result.hits.contains(where: {
@@ -984,6 +987,7 @@ final class ModuleStore {
         word: String,
         wordIndex: Int?,
         reading: ReadingWord? = nil,
+        isTyped: Bool = false,
         interlinearModules: [ModuleInfo]
     ) async throws -> ResolveStrongsResult {
         try await onIOQueue {
@@ -994,9 +998,80 @@ final class ModuleStore {
                 word: word,
                 wordIndex: wordIndex,
                 reading: reading,
+                isTyped: isTyped,
                 interlinearModules: interlinearModules
             )
         }
+    }
+
+    /// The number of a word of a Bible in Hebrew, from the interlinear, which prints the same words
+    /// (`HebrewText`). nil if it has none for it.
+    func resolveHebrewAsync(
+        _ reading: ReadingWord, of bible: String?, book: Int, chapter: Int, verse: Int, maps: [ModuleInfo], dictionaries: [ModuleInfo]
+    ) async throws -> ResolveStrongsResult? {
+        let dictionaries = Array(dictionaries.prefix(StrongRenderings.maxSources))
+        return try await onIOQueue {
+            for map in maps {
+                var place = (chapter: chapter, verse: verse), tokens = self.mapTokens(map, book: book, chapter: chapter, verse: verse)
+                // It has no Hebrew: one worded in Spanish only.
+                if tokens.contains(where: { !$0.strongs.isEmpty }), tokens.allSatisfy(\.scripts.isEmpty) { continue }
+                if HebrewText.isInHebrew(reading.words) {
+                    var best = HebrewText.agreement(reading.words, with: tokens)
+                    // Not letter by letter: another may be more like it.
+                    if best < 1 {
+                        for other in HebrewText.places(of: verse, in: chapter, here: self.lastVerses(of: bible, book: book), there: self.lastVerses(of: map.path, book: book)) {
+                            let there = self.mapTokens(map, book: book, chapter: other.chapter, verse: other.verse)
+                            let agreement = HebrewText.agreement(reading.words, with: there)
+                            if agreement > best { (best, place, tokens) = (agreement, other, there) }
+                        }
+                    }
+                    guard best > 0 else { continue }
+                }
+                let found = HebrewText.numbers(at: reading.index, of: reading.words, in: tokens) {
+                    maps.lazy.filter { $0.path != map.path }.map {
+                        self.mapTokens($0, book: book, chapter: place.chapter, verse: place.verse).flatMap(\.strongs)
+                    }.first { !$0.isEmpty } ?? []
+                } headword: { code in
+                    // (Some have the pronunciation only.)
+                    dictionaries.lazy.compactMap { (try? self.strongRenderings(code: code, in: [$0]))?.original }.first { !$0.isEmpty }
+                }
+                guard let found else { return nil }
+                let title = map.displayName.isEmpty ? map.filename : map.displayName
+                let hits = found.codes.map { StrongHit(strong: $0, spanish: reading.word, greek: found.script, translit: "", sourceModule: title) }
+                return ResolveStrongsResult(word: reading.word, hits: hits, interlinearPath: map.path, interlinearTitle: title, note: "")
+            }
+            return nil
+        }
+    }
+
+    /// What an interlinear has in Spanish for a number, where a Bible has the word that was tapped. nil for a small word.
+    func interlinearWordAsync(for code: String, book: Int, chapter: Int, verse: Int, of bible: String?, in map: ModuleInfo) async -> String? {
+        try? await onIOQueue {
+            func word(_ chapter: Int, _ verse: Int) -> String? {
+                StrongResolve.tokensMatchingStrong(code, in: self.mapTokens(map, book: book, chapter: chapter, verse: verse)).lazy
+                    .flatMap { $0.spanish.split(separator: " ") }
+                    .compactMap { QueryNormalizer.dictionaryVariants(String($0), accents: false).first }
+                    .first { StrongResolve.isPlausibleSpanishGloss($0) && !SmallWords.contains(QueryNormalizer.folded($0)) }
+            }
+            if let here = word(chapter, verse) { return here }
+            // It may count its verses in another way, as one in Hebrew does.
+            let here = self.lastVerses(of: bible, book: book), there = self.lastVerses(of: map.path, book: book)
+            guard here != there else { return nil }
+            return HebrewText.places(of: verse, in: chapter, here: here, there: there).lazy.compactMap { word($0.chapter, $0.verse) }.first
+        }
+    }
+
+    private func lastVerses(of path: String?, book: Int) -> [Int: Int] {
+        (try? path.map { path in try withDatabase(path: path) { try $0.lastVerses(book: book) } }) ?? [:]
+    }
+
+    /// The words of a verse of a map with their numbers, those that it prints for another one put right.
+    private func mapTokens(_ map: ModuleInfo, book: Int, chapter: Int, verse: Int) -> [InterlinearToken] {
+        if let cached = cachedInterlinearTokens(path: map.path, book: book, chapter: chapter, verse: verse) { return cached }
+        guard let raw = try? loadVerseRaw(modulePath: map.path, book: book, chapter: chapter, verse: verse), !ESwordText.looksEncrypted(raw) else { return [] }
+        let tokens = StrongResolve.parseStrongsMapTokens(StrongSlips.corrected(raw: raw, book: book, chapter: chapter, verse: verse))
+        if !tokens.isEmpty { storeInterlinearTokens(tokens, path: map.path, book: book, chapter: chapter, verse: verse) }
+        return tokens
     }
 
     func loadCommentary(
@@ -1038,12 +1113,20 @@ final class ModuleStore {
         }
     }
 
-    func lookupDictionary(modulePath: String, query: String) throws -> [DictEntry] {
-        try withDatabase(path: modulePath) { try $0.dictionaryLookup(query: query) }
+    func lookupDictionaryAsync(modulePath: String, query: String) async throws -> [DictEntry] {
+        try await lookupDictionaryAsync(modulePath: modulePath, search: DictionarySearch(query))
     }
 
-    func lookupDictionaryAsync(modulePath: String, query: String) async throws -> [DictEntry] {
-        try await onIOQueue { try self.lookupDictionary(modulePath: modulePath, query: query) }
+    func lookupDictionaryAsync(modulePath: String, search: DictionarySearch) async throws -> [DictEntry] {
+        try await onIOQueue { try self.withDatabase(path: modulePath) { try $0.dictionaryLookup(search) } }
+    }
+
+    func lookupDictionaryAsync(modulePath: String, there: DictionarySearch.There) async throws -> [DictEntry] {
+        try await onIOQueue { try self.withDatabase(path: modulePath) { try $0.dictionaryLookup(there) } }
+    }
+
+    func dictionaryEntryAsync(modulePath: String, strong: String) async throws -> DictEntry? {
+        try await onIOQueue { try self.withDatabase(path: modulePath) { try $0.dictionaryEntry(strong: strong) } }
     }
 
     /// Strong bridge articles of one dictionary, in one trip to the module.
@@ -1094,46 +1177,49 @@ final class ModuleStore {
         guard let code = StrongRenderings.code(code) else { return nil }
         let list = Array(sources.prefix(StrongRenderings.maxSources))
         guard !list.isEmpty else { return nil }
-        return try await onIOQueue {
-            var lastError: Error?
-            var readAny = false
-            for module in list {
-                let key = "\(module.path)|\(ModuleFileSignature.of(module.path))|\(code)"
-                self.renderingsLock.lock()
-                let cached = self.renderingsCache[key]
-                self.renderingsLock.unlock()
-                if let cached {
-                    if let gloss = cached { return gloss }
-                    readAny = true
-                    continue
-                }
-                do {
-                    let entry = try self.withDatabase(path: module.path) { try $0.strongRenderings(code: code) }
-                    let gloss = entry.map {
-                        StrongRenderings.Gloss(
-                            code: code,
-                            spanish: $0.spanish,
-                            translit: $0.translit,
-                            original: $0.original,
-                            source: module.abbreviation.trimmingCharacters(in: .whitespaces).isEmpty ? module.title : module.abbreviation,
-                            module: module.filename
-                        )
-                    }
-                    self.renderingsLock.lock()
-                    if self.renderingsCache.count >= Self.renderingsCacheLimit {
-                        self.renderingsCache.removeAll(keepingCapacity: true)
-                    }
-                    self.renderingsCache[key] = .some(gloss)
-                    self.renderingsLock.unlock()
-                    if let gloss { return gloss }
-                    readAny = true
-                } catch {
-                    lastError = error // missing or busy now: not remembered
-                }
+        return try await onIOQueue { try self.strongRenderings(code: code, in: list) }
+    }
+
+    /// The same, on the queue it is called from.
+    private func strongRenderings(code: String, in list: [ModuleInfo]) throws -> StrongRenderings.Gloss? {
+        var lastError: Error?
+        var readAny = false
+        for module in list {
+            let key = "\(module.path)|\(ModuleFileSignature.of(module.path))|\(code)"
+            renderingsLock.lock()
+            let cached = renderingsCache[key]
+            renderingsLock.unlock()
+            if let cached {
+                if let gloss = cached { return gloss }
+                readAny = true
+                continue
             }
-            if let lastError, !readAny { throw lastError }
-            return nil
+            do {
+                let entry = try withDatabase(path: module.path) { try $0.strongRenderings(code: code) }
+                let gloss = entry.map {
+                    StrongRenderings.Gloss(
+                        code: code,
+                        spanish: $0.spanish,
+                        translit: $0.translit,
+                        original: $0.original,
+                        source: module.abbreviation.trimmingCharacters(in: .whitespaces).isEmpty ? module.title : module.abbreviation,
+                        module: module.filename
+                    )
+                }
+                renderingsLock.lock()
+                if renderingsCache.count >= Self.renderingsCacheLimit {
+                    renderingsCache.removeAll(keepingCapacity: true)
+                }
+                renderingsCache[key] = .some(gloss)
+                renderingsLock.unlock()
+                if let gloss { return gloss }
+                readAny = true
+            } catch {
+                lastError = error // missing or busy now: not remembered
+            }
         }
+        if let lastError, !readAny { throw lastError }
+        return nil
     }
 
     func lookupLexicon(modulePath: String, strong: String) throws -> DictEntry? {
@@ -1166,7 +1252,8 @@ final class ModuleStore {
     }
 
     /// Whether each module has something for this place (commentaries) or query (dictionaries,
-    /// lexicons), for the dropdown badges. Each module is opened on its own connection and
+    /// lexicons), for the dropdown badges. A dictionary is asked for all that its pane asks one for: the `search`,
+    /// the `number`, the articles of the `concepts` and what the interlinear has `there`. Each module is opened on its own connection and
     /// closed again (see `probeQueue`). Stops before the next module once `isCancelled`, with
     /// the modules probed so far. Static: it runs on `probeQueue`, outside `dbLock`, and must
     /// not touch the store.
@@ -1177,9 +1264,14 @@ final class ModuleStore {
         chapter: Int,
         verse: Int,
         query: String,
+        search: DictionarySearch? = nil,
+        number: String? = nil,
+        concepts: [StrongBridge.Candidate] = [],
+        there: DictionarySearch.There? = nil,
         isCancelled: () -> Bool = { false }
     ) -> ProbeResult {
         var result = ProbeResult()
+        let search = search ?? DictionarySearch(kind == .dictionary ? query : "")
         for path in paths {
             if isCancelled() { break }
             guard FileManager.default.fileExists(atPath: path) else {
@@ -1194,7 +1286,8 @@ final class ModuleStore {
                         case .commentary:
                             return try db.hasCommentaryHit(book: book, chapter: chapter, verse: verse)
                         case .dictionary:
-                            return query.isEmpty ? false : (try db.hasDictionaryHit(query: query))
+                            return try db.hasDictionaryHit(search) || number.map { try db.hasDictionaryEntry(strong: $0) } ?? false
+                                || db.hasStrongBridgeEntry(candidates: concepts) || there.map(db.hasDictionaryHit) ?? false
                         case .lexicon:
                             return query.isEmpty ? false : (try db.hasLexiconHit(query: query))
                         case .bible, .reference:
@@ -1219,7 +1312,11 @@ final class ModuleStore {
         book: Int,
         chapter: Int,
         verse: Int,
-        query: String
+        query: String,
+        search: DictionarySearch? = nil,
+        number: String? = nil,
+        concepts: [StrongBridge.Candidate] = [],
+        there: DictionarySearch.There? = nil
     ) async -> ProbeResult {
         let stop = ProbeStop()
         return await withTaskCancellationHandler {
@@ -1227,7 +1324,7 @@ final class ModuleStore {
                 probeQueue.async {
                     continuation.resume(returning: Self.probeAvailability(
                         kind: kind, paths: paths,
-                        book: book, chapter: chapter, verse: verse, query: query,
+                        book: book, chapter: chapter, verse: verse, query: query, search: search, number: number, concepts: concepts, there: there,
                         isCancelled: { stop.isSet }
                     ))
                 }
@@ -1273,6 +1370,7 @@ final class ModuleStore {
         dbLock.lock()
         openDBs.removeValue(forKey: path)
         openOrder.removeAll { $0 == path }
+        interlinearTokenCache = interlinearTokenCache.filter { !$0.key.hasPrefix(path + "|") }
         dbLock.unlock()
         chapterCache.remove(path: path)
     }

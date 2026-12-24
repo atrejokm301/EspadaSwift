@@ -177,6 +177,16 @@ struct StudyEntry: Identifiable, Hashable, Sendable {
     }
 }
 
+/// What the interlinear, which is mostly a Reina-Valera, has in Spanish for a word of another Bible.
+struct InterlinearWord: Codable, Hashable, Sendable {
+    let word: String
+    let isReinaValera: Bool
+    /// What it is a form of, if that was looked up: «venir», for a «vino» that is no wine.
+    var lemma: String?
+
+    var sentence: String { "En \(isReinaValera ? "la Reina-Valera" : "el interlineal"): «\(word)»\(lemma.map { ", de «\($0)»" } ?? "")" }
+}
+
 struct DictEntry: Identifiable, Hashable, Sendable {
     var id: String { topic }
     let topic: String
@@ -203,6 +213,9 @@ struct DictEntry: Identifiable, Hashable, Sendable {
     /// Set when the Strong bridge found this concept article through the tapped word's Strong
     /// code (amó → AMAR by G25), shown as «relacionado · G25».
     var relatedStrong: String?
+    /// Set when it was found by the Spanish that the interlinear has for the word tapped: «Huerto» for
+    /// «jardín», "garden" or גַּן.
+    var wordThere: InterlinearWord?
 
     init(
         topic: String,

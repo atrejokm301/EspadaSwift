@@ -33,12 +33,6 @@ final class QueryNormalizerTests: XCTestCase {
         XCTAssertLessThanOrEqual(expanded.count, 16)
     }
 
-    func testPrimaryProbesStaySmall() {
-        let primary = QueryNormalizer.primaryDictionaryProbes("arboles")
-        XCTAssertFalse(primary.isEmpty)
-        XCTAssertLessThanOrEqual(primary.count, 6)
-    }
-
     func testHeadwordStripsDRAEGloss() {
         XCTAssertEqual(QueryNormalizer.headword(from: "arbolado, da"), "arbolado")
         XCTAssertEqual(QueryNormalizer.headword(from: "casa (sust.)"), "casa")

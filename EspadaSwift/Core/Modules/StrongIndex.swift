@@ -18,8 +18,9 @@ import GRDB
 final class StrongIndex: @unchecked Sendable {
 
     /// Bump to force a rebuild when the schema or the extraction rule changes.
-    /// 2: numbers printed for another one are filed under the one meant (`StrongSlips`).
-    private static let schemaVersion = 2
+    /// 2: numbers printed for another one are filed under the one meant (`StrongSlips`). 3: the Aramaic ones too,
+    /// and a word of the original has the number it has most often (`OriginalForms`).
+    private static let schemaVersion = 3
 
     private let dbQueue: DatabaseQueue
     private let url: URL
@@ -71,9 +72,10 @@ final class StrongIndex: @unchecked Sendable {
             // Original-script word → Strong's code, so Hebrew and Greek printed inside a
             // lexicon article can be tapped the way verse references already are.
             try db.execute(sql: """
-                CREATE TABLE IF NOT EXISTS Form (
+                CREATE TABLE IF NOT EXISTS Word (
                     form   TEXT NOT NULL,
                     strong TEXT NOT NULL,
+                    count  INTEGER NOT NULL,
                     PRIMARY KEY (form, strong)
                 ) WITHOUT ROWID
                 """)
@@ -81,59 +83,34 @@ final class StrongIndex: @unchecked Sendable {
         }
     }
 
-    // MARK: - Original-script forms
+    // MARK: - Words of the original
 
-    /// Fold a Hebrew or Greek run to a comparable key.
+    /// The number of a Hebrew or Greek word: the one it has most often as it is written, or by its letters
+    /// (`OriginalForms`). nil when it is not known.
     ///
-    /// Prose in a lexicon is vocalised and inflected while a headword is not, so raw
-    /// comparison almost never matches. Stripping diacritics (niqqud, Greek accents),
-    /// normalising Hebrew final letters and final sigma, and dropping the interlinear's
-    /// word-order digits lifted Chávez coverage from 39.5% to 63.8%.
-    static func normalizeScriptForm(_ raw: String) -> String {
-        var out = String.UnicodeScalarView()
-        for scalar in raw.decomposedStringWithCanonicalMapping.unicodeScalars {
-            let v = scalar.value
-            // Combining marks: Hebrew points/accents and Greek diacritics.
-            if (v >= 0x0300 && v <= 0x036F) || (v >= 0x0591 && v <= 0x05C7) { continue }
-            if v >= 0x0030 && v <= 0x0039 { continue }   // word-order indices
-            switch v {
-            case 0x05DA: out.append("\u{05DB}")          // ך → כ
-            case 0x05DD: out.append("\u{05DE}")          // ם → מ
-            case 0x05DF: out.append("\u{05E0}")          // ן → נ
-            case 0x05E3: out.append("\u{05E4}")          // ף → פ
-            case 0x05E5: out.append("\u{05E6}")          // ץ → צ
-            case 0x03C2: out.append("\u{03C3}")          // ς → σ
-            default: out.append(scalar)
+    /// Before that one comes, if the word can have it, the number `printed` with it, and then that of the
+    /// `entry` it stands in: «רָעָה» is most often «mal», H7451, and in the entry of H7462 «apacentar».
+    func strong(forForm raw: String, printed: String? = nil, entry: String? = nil) -> String? {
+        try? dbQueue.read { db in
+            let find = try db.cachedStatement(sql: """
+                SELECT strong FROM Word WHERE form = ? ORDER BY count DESC, CAST(substr(strong, 2) AS INTEGER)
+                """)
+            var known: [String] = []
+            for key in OriginalForms.keys(of: raw) where known.isEmpty || printed != nil {
+                // (Known only with something written on to it, a word says less than the number beside it.)
+                if let printed, known.isEmpty, OriginalForms.isJoined(key) { return printed }
+                let codes = try String.fetchAll(find, arguments: [key])
+                if let printed, codes.contains(printed) { return printed }
+                if known.isEmpty { known = codes }
             }
+            if let entry, known.contains(entry) { return entry }
+            return known.first ?? printed
         }
-        return String(out).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// Runs shorter than this are declension endings (`ατος`, `ης`), not words.
-    /// Linking them would produce confident-looking nonsense.
-    static let minimumFormLength = 3
-
-    /// Strong's code for a Hebrew/Greek word, or nil when it cannot be resolved.
-    /// Ambiguous forms (5% of the index) resolve to the lowest-numbered code, which is
-    /// conventionally the base lemma rather than a derived form.
-    func strong(forForm raw: String) -> String? {
-        let key = Self.normalizeScriptForm(raw)
-        guard key.count >= Self.minimumFormLength else { return nil }
-        return try? dbQueue.read { db in
-            let codes = try String.fetchAll(
-                db, sql: "SELECT strong FROM Form WHERE form = ?", arguments: [key]
-            )
-            return codes.min { a, b in
-                let na = Int(a.dropFirst()) ?? .max
-                let nb = Int(b.dropFirst()) ?? .max
-                return na == nb ? a < b : na < nb
-            }
-        } ?? nil
     }
 
     var formCount: Int {
         (try? dbQueue.read { db in
-            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM Form")
+            try Int.fetchOne(db, sql: "SELECT COUNT(DISTINCT form) FROM Word")
         }) ?? 0 ?? 0
     }
 
@@ -160,15 +137,22 @@ final class StrongIndex: @unchecked Sendable {
         private static var schemaTag: String { "v\(StrongIndex.schemaVersion)" }
     }
 
-    /// True when the index already matches this module and has content.
-    func isCurrent(for source: Source) -> Bool {
+    /// True when the index already matches this module, has content, and the words over the entries of these
+    /// lexicons: one that came later has some of its own. (One that is gone takes none away.)
+    func isCurrent(for source: Source, lexicons: [String] = []) -> Bool {
         (try? dbQueue.read { db -> Bool in
-            let stored = try String.fetchOne(
-                db, sql: "SELECT value FROM Meta WHERE key = 'source'"
-            )
-            guard stored == source.fingerprint else { return false }
+            func stored(_ key: String) throws -> String? {
+                try String.fetchOne(db, sql: "SELECT value FROM Meta WHERE key = ?", arguments: [key])
+            }
+            guard try stored("source") == source.fingerprint else { return false }
+            let read = Set((try stored("lexicons") ?? "").components(separatedBy: "\n"))
+            guard read.isSuperset(of: lexicons.map(Self.nameAndSize)) else { return false }
             return try Int.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM Occurrence)") == 1
         }) ?? false
+    }
+
+    private static func nameAndSize(_ path: String) -> String {
+        "\((path as NSString).lastPathComponent)|\(Source(path: path).size)"
     }
 
     var occurrenceCount: Int {
@@ -179,61 +163,77 @@ final class StrongIndex: @unchecked Sendable {
 
     // MARK: - Build
 
-    /// One pass over an interlinear Bible, extracting `<num>` codes per verse.
-    ///
-    /// Runs in a single transaction: 370 000 individual commits would take minutes,
-    /// one transaction takes about as long as the scan itself.
+    /// A word weighs ten for each place in the text, and one for each verse of a number that has it over its
+    /// entry: that decides where the text has it seldom. (A thousand at the most: the lexicons have «אֵל» over
+    /// «a, hacia» too, which is in 4,100 verses and never written so. It is «Dios».)
+    private static let addWord = """
+        INSERT INTO Word (form, strong, count) VALUES (?, ?, ?)
+        ON CONFLICT (form, strong) DO UPDATE SET count = count + excluded.count
+        """
+
     /// Headwords from a Strong-keyed lexicon: `H3820 → לֵב`.
     ///
     /// The interlinear supplies inflected forms, but only for words the translators
     /// actually used; a lexicon supplies the citation form of every entry, including
-    /// words the reader will meet in prose but not in the text. Measured together they
-    /// resolve about three quarters of the Greek in Tuggy, against half from either alone.
+    /// words the reader will meet in prose but not in the text.
     ///
     /// Only the first script run of each article is read — the lemma is always first, and
     /// parsing 14 000 full articles would cost far more than the whole rest of the build.
-    func indexLexiconHeadwords(paths: [String]) throws -> Int {
-        guard !paths.isEmpty else { return 0 }
-        var added = 0
+    @discardableResult
+    func indexLexiconHeadwords(paths: [String], progress: ((Double) -> Void)? = nil) throws -> Int {
+        var headwords: [String: [String]] = [:]
+        for (i, path) in paths.enumerated() where FileManager.default.fileExists(atPath: path) {
+            progress?(Double(i) / Double(paths.count))
+            var config = Configuration()
+            config.readonly = true
+            guard let reader = try? DatabaseQueue(path: path, configuration: config) else { continue }
 
-        try dbQueue.write { db in
-            let insertForm = try db.makeStatement(
-                sql: "INSERT OR IGNORE INTO Form (form, strong) VALUES (?, ?)"
-            )
-            for path in paths {
-                guard FileManager.default.fileExists(atPath: path) else { continue }
-                var config = Configuration()
-                config.readonly = true
-                guard let reader = try? DatabaseQueue(path: path, configuration: config) else { continue }
-
-                for table in ["Lexicon", "Dictionary"] {
-                    let rows = try? reader.read { r -> [Row] in
-                        try Row.fetchAll(
-                            r,
-                            sql: "SELECT Topic, substr(Definition, 1, 400) AS head FROM \"\(table)\""
-                        )
-                    }
-                    guard let rows, !rows.isEmpty else { continue }
-
-                    for row in rows {
-                        guard let topic = row["Topic"] as String?,
-                              let code = StrongResolve.normalizeStrong(topic),
-                              let head = row["head"] as String? else { continue }
-                        let decoded = ESwordText.decodeAllHTMLEntities(head)
-                        guard let lemma = Self.firstScriptRun(in: decoded) else { continue }
-                        let form = Self.normalizeScriptForm(lemma)
-                        guard form.count >= Self.minimumFormLength else { continue }
-                        try? insertForm.execute(arguments: [form, code])
-                        added += 1
-                    }
-                    break
+            for table in ["Lexicon", "Dictionary"] {
+                let rows = try? reader.read { r -> [Row] in
+                    try Row.fetchAll(
+                        r,
+                        sql: "SELECT Topic, substr(Definition, 1, 400) AS head FROM \"\(table)\""
+                    )
                 }
+                guard let rows, !rows.isEmpty else { continue }
+
+                for row in rows {
+                    guard let topic = row["Topic"] as String?,
+                          let code = StrongResolve.normalizeStrong(topic),
+                          let head = row["head"] as String?,
+                          let lemma = Self.firstScriptRun(in: ESwordText.decodeAllHTMLEntities(ModuleTextRepair.restoreHolams(in: head))),
+                          // (One files the Greek of the Septuagint under the Hebrew numbers.)
+                          HebrewText.isHebrew(lemma) == code.hasPrefix("H") else { continue }
+                    headwords[code, default: []].append(lemma)
+                }
+                break
             }
         }
-        return added
+        guard !headwords.isEmpty else { return 0 }
+
+        return try dbQueue.write { db in
+            let verses = try Dictionary(uniqueKeysWithValues: Row.fetchAll(db, sql: "SELECT strong, COUNT(*) FROM Occurrence GROUP BY strong").map { ($0[0] as String, $0[1] as Int) })
+            let add = try db.makeStatement(sql: Self.addWord)
+            var added = 0
+            for (code, lemmas) in headwords {
+                // Some begin an entry with another word: what less than half as many have as the most is not one.
+                let same = Dictionary(grouping: lemmas, by: OriginalForms.letters).values
+                let most = same.map(\.count).max() ?? 0
+                let keys = same.filter { 2 * $0.count >= most }.joined().flatMap(OriginalForms.ownKeys).reduce(into: [:]) { $0[$1, default: 0] += 1 }
+                let mostWritten = keys.filter { OriginalForms.hasVowels($0.key) }.values.max() ?? 0
+                for (key, count) in keys {
+                    // With other vowels than most, it only says what the word is if nothing else does.
+                    let isOdd = 2 * count < mostWritten && OriginalForms.hasVowels(key)
+                    try add.execute(arguments: [key, code, isOdd ? 1 : min(verses[code, default: 0], 1000) + 5])
+                    added += 1
+                }
+            }
+            return added
+        }
     }
 
-    /// First Hebrew/Greek run in a string, which in a lexicon article is the headword.
+    /// First Hebrew/Greek run in a string, which in a lexicon article is the headword. (None if that is a single
+    /// letter: after «ὦ», «oh», comes the word of an example.)
     static func firstScriptRun(in text: String) -> String? {
         var run = ""
         for ch in text {
@@ -245,15 +245,19 @@ final class StrongIndex: @unchecked Sendable {
             if isScript {
                 run.append(ch)
             } else if !run.isEmpty {
-                if run.count >= 2 { return run }
-                run = ""
+                break
             }
         }
         return run.count >= 2 ? run : nil
     }
 
+    /// One pass over an interlinear Bible: the numbers of each verse, and the words of the original. Then the
+    /// words over the entries of the lexicons, which take twice as long.
+    ///
+    /// Runs in a single transaction: 370 000 individual commits would take minutes,
+    /// one transaction takes about as long as the scan itself.
     @discardableResult
-    func rebuild(from source: Source, progress: ((Double) -> Void)? = nil) throws -> Int {
+    func rebuild(from source: Source, lexicons: [String] = [], progress: ((Double) -> Void)? = nil) throws -> Int {
         var config = Configuration()
         config.readonly = true
         config.prepareDatabase { db in
@@ -262,23 +266,14 @@ final class StrongIndex: @unchecked Sendable {
         }
         let reader = try DatabaseQueue(path: source.path, configuration: config)
 
-        let pattern = try NSRegularExpression(
-            pattern: #"(?i)<num>\s*([HG]\s*\d+)\s*</num>"#,
-            options: []
-        )
-        // `<heb>רֵאשִׁית</heb>2 <num>H7225</num>` — the inflected form and the code it
-        // carries. Harvesting these is what makes Hebrew prose resolvable, since a
-        // lexicon only ever lists the uninflected headword.
-        let formPattern = try NSRegularExpression(
-            pattern: #"(?is)<(?:heb|grk)(?:\s[^>]*)?>(.*?)</(?:heb|grk)>.{0,80}?<num>\s*([HG]\s*\d+)\s*</num>"#,
-            options: []
-        )
-
         var inserted = 0
+        let versesShare = lexicons.isEmpty ? 1 : 0.3
         try dbQueue.write { db in
             try db.execute(sql: "DELETE FROM Occurrence")
-            try db.execute(sql: "DELETE FROM Form")
+            try db.execute(sql: "DELETE FROM Word")
             try db.execute(sql: "DELETE FROM Meta")
+            // Until version 3 it had no counts.
+            try db.execute(sql: "DROP TABLE IF EXISTS Form")
 
             let total = try reader.read { r in
                 try Int.fetchOne(r, sql: "SELECT COUNT(*) FROM Bible")
@@ -288,9 +283,7 @@ final class StrongIndex: @unchecked Sendable {
             let insert = try db.makeStatement(
                 sql: "INSERT OR IGNORE INTO Occurrence (strong, book, chapter, verse) VALUES (?, ?, ?, ?)"
             )
-            let insertForm = try db.makeStatement(
-                sql: "INSERT OR IGNORE INTO Form (form, strong) VALUES (?, ?)"
-            )
+            var forms = OriginalForms()
 
             try reader.read { r in
                 let rows = try Row.fetchCursor(
@@ -299,7 +292,7 @@ final class StrongIndex: @unchecked Sendable {
                 while let row = try rows.next() {
                     done += 1
                     if done % 2_000 == 0, total > 0 {
-                        progress?(Double(done) / Double(total))
+                        progress?(versesShare * Double(done) / Double(total))
                     }
                     guard let book = row["Book"] as Int?,
                           let chapter = row["Chapter"] as Int?,
@@ -307,41 +300,36 @@ final class StrongIndex: @unchecked Sendable {
                           let scripture = row["Scripture"] as String?,
                           !scripture.isEmpty else { continue }
 
-                    func meant(_ printed: Substring) -> String? {
-                        StrongResolve.normalizeStrong(String(printed)).map { StrongSlips.corrected($0, book: book, chapter: chapter, verse: verse) }
-                    }
+                    var cells = OriginalForms.cells(of: scripture)
                     var seen = Set<String>()
-                    let range = NSRange(scripture.startIndex..., in: scripture)
-                    pattern.enumerateMatches(in: scripture, options: [], range: range) { match, _, _ in
-                        guard let match, match.numberOfRanges > 1,
-                              let r = Range(match.range(at: 1), in: scripture),
-                              let code = meant(scripture[r]),
-                              seen.insert(code).inserted else { return }
-                        try? insert.execute(arguments: [code, book, chapter, verse])
-                        inserted += 1
+                    for i in cells.indices {
+                        // (The words of a cell stand before the first of its numbers, and that one is theirs.)
+                        let words = cells[i].words.map(\.script)
+                        cells[i].codes = cells[i].codes.enumerated().map { place, code in
+                            StrongSlips.corrected(code, of: place == 0 ? words : [], book: book, chapter: chapter, verse: verse)
+                        }
+                        for code in cells[i].codes where seen.insert(code).inserted {
+                            try insert.execute(arguments: [code, book, chapter, verse])
+                            inserted += 1
+                        }
                     }
-
-                    let formRange = NSRange(scripture.startIndex..., in: scripture)
-                    formPattern.enumerateMatches(in: scripture, options: [], range: formRange) { match, _, _ in
-                        guard let match, match.numberOfRanges > 2,
-                              let wordRange = Range(match.range(at: 1), in: scripture),
-                              let codeRange = Range(match.range(at: 2), in: scripture),
-                              let code = meant(scripture[codeRange])
-                        else { return }
-                        let form = Self.normalizeScriptForm(
-                            String(scripture[wordRange])
-                                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                        )
-                        guard form.count >= Self.minimumFormLength else { return }
-                        try? insertForm.execute(arguments: [form, code])
-                    }
+                    forms.add(cells)
                 }
             }
 
-            try db.execute(
-                sql: "INSERT OR REPLACE INTO Meta (key, value) VALUES ('source', ?)",
-                arguments: [source.fingerprint]
-            )
+            let add = try db.makeStatement(sql: Self.addWord)
+            forms.finish()
+            try forms.forEach { key, code, weight in try add.execute(arguments: [key, code, weight]) }
+        }
+
+        // Whole only now: left here, or without the words of the lexicons, it is made anew at the next launch.
+        if (try? indexLexiconHeadwords(paths: lexicons, progress: { progress?(versesShare + (1 - versesShare) * $0) })) != nil {
+            try dbQueue.write { db in
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO Meta (key, value) VALUES ('source', ?), ('lexicons', ?)",
+                    arguments: [source.fingerprint, lexicons.map(Self.nameAndSize).joined(separator: "\n")]
+                )
+            }
         }
         progress?(1)
         return inserted

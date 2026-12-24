@@ -14,6 +14,8 @@ import Foundation
 /// | UTF-8 read as Latin-1 | Biblia Latinoamérica 1995 | `1CrÃ³n` → `1Crón` |
 /// | codepage wedge | Swanson, Tuggy, Multiléxico, Pikaza, Biblia Comentada | `tambiιn` → `también` |
 /// | holam printed as yod | the Spanish Strong and the Multiléxicos made from it | `יוים` → `יוֹם` |
+/// | Greek capital one letter too far | the interlinear | `Ραῦλος` → `Παῦλος` |
+/// | accent in a Hebrew font | the interlinear | `Jehovב` → `Jehová` |
 ///
 /// The codepage repair follows the Mac's rule (`text.rs` `repair_codepage_mojibake`, ported
 /// 2026-11-18): one fixed table of letters, the opening `¿ ¡`, capitals stored as Hebrew
@@ -51,7 +53,8 @@ enum ModuleTextRepair {
     /// `codepage: false` is for Bible text: it keeps the private-use, mojibake and
     /// dead-character repairs but never rewrites a Greek or Hebrew letter. A Bible may mean
     /// the letter it stores — the OGNTe+ interlinear writes the Latin «I» of its
-    /// transliterations as a Greek Ι («Ιisu») — and no Bible in the library has this damage.
+    /// transliterations as a Greek Ι («Ιisu») — and no Bible in the library has this damage but
+    /// the interlinear, in 27 verses, where it is plain (`restoreBlueAccents`).
     static func sanitize(_ input: String, codepage: Bool = true) -> String {
         let wedges = codepage && repairsCodepageWedges
         guard needsRepair(input, codepage: codepage) else { return input }
@@ -81,23 +84,34 @@ enum ModuleTextRepair {
 
     // MARK: - Holam printed as yod
 
-    /// A raw dictionary entry with the holams of its headword back.
+    /// A raw dictionary entry with the holams back, in its headword and in every other Hebrew word
+    /// that has its pronunciation behind it («o זְרֹעַ zeroá») or, as Vine writes, before it
+    /// («roeh ( רֹעֵה , H7462 )»).
     ///
-    /// The Spanish Strong (and the Multiléxicos made from it) prints the point holam, U+05B9, as the
-    /// letter yod, U+05D9: `יוים` for יוֹם, `קויל` for קוֹל, one in six of its Hebrew headwords. Such a
-    /// yod stands after a letter that has no vowel, and the pronunciation printed next to the headword
-    /// has an «o» for it. Checked with STRONGes, the same dictionary with its holams (2026-12-23):
-    /// all the headwords that this changes come out as there.
+    /// The Spanish Strong, Vine and the Multiléxicos made from them print the point holam, U+05B9, as
+    /// the letter yod, U+05D9: `יוים` for יוֹם, `קויל` for קוֹל, one in six of the Strong's Hebrew
+    /// headwords. Such a yod stands after a letter that has no vowel, and the pronunciation printed next
+    /// to the word has an «o» for it. A name of several words has one pronunciation, and each word its
+    /// own tags. Checked with STRONGes, the same dictionary with its holams (2026-12-23): the 2,100 words
+    /// that this changes come out as there, in «01 Diccionario strong» and in «strong-es». (The longest
+    /// run of Hebrew before a pronunciation, tags and all, has 83 parts in the dictionaries installed.
+    /// With no limit, a long quotation without one took a third of a second.)
     static func restoreHolams(in entry: String) -> String {
-        guard entry.contains("05D9") || entry.unicodeScalars.contains("\u{05D9}"),
-              let pattern = CompiledPatterns.regex(
-                  #"((?:&#x05[DE][0-9A-F];|[\x{05D0}-\x{05EA}])(?:&#x05[0-9A-F]{2};|[\x{0590}-\x{05FF}]| )*)(?:<[^>]*>|\s)*<span[^>]*#000080[^>]*>([^<]*)"#
-              ) else { return entry }
+        guard entry.contains("05D9") || entry.unicodeScalars.contains("\u{05D9}") else { return entry }
+        let word = #"((?:&#x(?:05[DE]|FB[23])[0-9A-F];|[\x{05D0}-\x{05EA}\x{FB2A}-\x{FB4A}])(?:&#x(?:05|FB)[0-9A-F]{2};|[\x{0590}-\x{05FF}\x{FB2A}-\x{FB4A}]|<[^>]*>|\s){0,200})"#
+        let sound = #"<span[^>]*#000080[^>]*>([^<]*)"#
+        let behind = restoreHolams(in: entry, where: word + sound, word: 1, sound: 2)
+        return restoreHolams(in: behind, where: sound + #"</span>\s*\((?:<[^>]*>|\s)*"# + word, word: 2, sound: 1)
+    }
+
+    /// `word`, `sound`: which group of the pattern each is.
+    private static func restoreHolams(in entry: String, where pattern: String, word: Int, sound: Int) -> String {
+        guard let pattern = CompiledPatterns.regex(pattern) else { return entry }
         let whole = entry as NSString, out = NSMutableString(string: entry)
         for match in pattern.matches(in: entry, range: NSRange(location: 0, length: whole.length)).reversed() {
-            let (headword, sound) = (whole.substring(with: match.range(at: 1)), whole.substring(with: match.range(at: 2)))
-            if let restored = restoreHolams(headword: ESwordText.decodeAllHTMLEntities(headword), pronunciation: ESwordText.decodeAllHTMLEntities(sound)) {
-                out.replaceCharacters(in: match.range(at: 1), with: restored)
+            let (headword, said) = (whole.substring(with: match.range(at: word)), whole.substring(with: match.range(at: sound)))
+            if let restored = restoreHolams(headword: ESwordText.decodeAllHTMLEntities(headword), pronunciation: ESwordText.decodeAllHTMLEntities(said)) {
+                out.replaceCharacters(in: match.range(at: word), with: restored)
             }
         }
         return out as String
@@ -129,6 +143,9 @@ enum ModuleTextRepair {
                 hasVowel = hasVowel || letter == "\u{05D5}"
             case 0x05C1, 0x05C2: // which of the two letters a shin is
                 out.append(scalar)
+            case 0xFB2A...0xFB2D, 0xFB30...0xFB4A: // a letter and its dot in one character: `שׁ`
+                out.append(scalar)
+                (letter, hasVowel) = (scalar, scalar == "\u{FB35}")
             default:
                 out.append(scalar)
                 letter = nil
@@ -139,6 +156,48 @@ enum ModuleTextRepair {
         // The yod of an unpointed word that is spoken («goy») is a letter.
         guard out.contains("\u{05D9}") || out.contains("\u{05B4}") || !sound.contains(where: { "yi".contains($0) }) else { return nil }
         return String(out)
+    }
+
+    // MARK: - Greek capitals one letter too far
+
+    /// Words of the interlinear's Greek with their own capitals, by how each is read, which stands behind them:
+    /// «Ψριστοῦ4 Ἰησοῦ3», «Christou Iêsou».
+    ///
+    /// It prints every capital from Π on as the next one of the alphabet: «Ραῦλος», «Τίμων», «Ψριστός», in
+    /// 2,553 words (2026-12-24). Those with a breathing are right, and no other module has it.
+    static func restoreGreekCapitals(_ text: String, sounds: some StringProtocol) -> String {
+        let words = text.split(whereSeparator: \.isWhitespace), sounds = sounds.split(whereSeparator: \.isWhitespace).filter { $0.first?.isLetter == true }
+        guard words.count == sounds.count, words.contains(where: { $0.first.map(greekCapitals.contains) ?? false }) else { return text }
+        return zip(words, sounds).map { word, sound in
+            guard let at = word.first.flatMap(greekCapitals.firstIndex(of:)), at > 0, word.dropFirst().first?.isLowercase == true,
+                  greekSounds.first(where: { sound.lowercased().hasPrefix($0.sound) })?.letter == greekCapitals[at - 1] else { return String(word) }
+            return String(greekCapitals[at - 1]) + word.dropFirst()
+        }.joined(separator: " ")
+    }
+
+    private static let greekCapitals: [Character] = ["Π", "Ρ", "Σ", "Τ", "Υ", "Φ", "Χ", "Ψ", "Ω"]
+    /// (Two letters before one: «ph» is no «p».)
+    private static let greekSounds: [(sound: String, letter: Character)] = [
+        ("ph", "Φ"), ("ps", "Ψ"), ("p", "Π"), ("r", "Ρ"), ("s", "Σ"), ("th", "Θ"), ("t", "Τ"), ("ch", "Χ"), ("h", "Υ"), ("u", "Υ"), ("y", "Υ"),
+    ]
+
+    // MARK: - Accents in a Hebrew font
+
+    /// A verse of the interlinear with the accented letters back that it stores as Hebrew ones, each in a
+    /// blue tag of its own: `<blu>Jehov</blu><blu>ב</blu>`, `<blu>ni</blu><blu>ס</blu><blu>o;</blu>`.
+    ///
+    /// 109 words of 27 verses (2026-12-24). The blue holds the Spanish, so a Hebrew letter alone between
+    /// two pieces of it is none.
+    static func restoreBlueAccents(in verse: String) -> String {
+        guard verse.contains("<blu>"), let pattern = CompiledPatterns.regex(#"(</blu>)?<blu>([\x{05D0}-\x{05EA}])</blu>(<blu>)?"#) else { return verse }
+        let whole = verse as NSString, out = NSMutableString(string: verse)
+        for match in pattern.matches(in: verse, range: NSRange(location: 0, length: whole.length)).reversed() {
+            let goesOn = match.range(at: 1).length > 0, isFollowed = match.range(at: 3).length > 0
+            guard goesOn || isFollowed,
+                  let accent = whole.substring(with: match.range(at: 2)).unicodeScalars.first.flatMap({ remapTable[$0] }) else { continue }
+            out.replaceCharacters(in: match.range, with: (goesOn ? "" : "<blu>") + String(Character(accent)) + (isFollowed ? "" : "</blu>"))
+        }
+        return out as String
     }
 
     // MARK: - Private-use characters

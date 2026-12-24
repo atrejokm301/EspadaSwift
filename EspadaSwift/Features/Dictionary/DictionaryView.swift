@@ -12,6 +12,11 @@ struct DictionaryView: View {
     @State private var browser = TopicIndexBrowser(prefer: "dictionary")
     /// What the index points at: the tapped word, or what is being typed (debounced).
     @State private var indexQuery = ""
+    /// The article that opened for it: «Huerto», for "garden" and גַּן, «Venir», for a «vino» that is no wine, and G2064 in Vine.
+    private var indexWord: String {
+        guard indexQuery == session.dictionaryWord, let topic = session.dictionaryResults.first?.topic else { return indexQuery }
+        return DictionaryTopicIndex.displayTopic(topic)
+    }
     @State private var showIndexSheet = false
     @FocusState private var fieldFocused: Bool
 
@@ -93,7 +98,7 @@ struct DictionaryView: View {
                         if lookingUp {
                             LookupCancelButton {
                                 leaveLookup()
-                                query = session.selectedWord ?? "" // the word shown again
+                                query = session.dictionaryWord ?? "" // the word shown again
                             }
                         }
                     }
@@ -103,7 +108,7 @@ struct DictionaryView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 // On the Duo held sideways the title stands in the header's row instead.
                 .toolbar(headerLayout.titleInRow ? .hidden : .automatic, for: .navigationBar)
-            .onChange(of: session.selectedWord) { old, new in
+            .onChange(of: session.dictionaryWord) { old, new in
                 // A search re-spelling its own word («justificacion» → «justificación», a moment
                 // after Return) is the same word: it never overwrites a new word being typed, and
                 // a topic opened meanwhile stays open. Anything else (a tap) is a new word.
@@ -119,7 +124,7 @@ struct DictionaryView: View {
             }
             .onChange(of: session.activeDictionaryPath) { _, _ in
                 // Module switch restores last query for that dictionary
-                if let w = session.selectedWord, !w.isEmpty {
+                if let w = session.dictionaryWord, !w.isEmpty {
                     query = w
                 }
                 browser.close()
@@ -128,7 +133,7 @@ struct DictionaryView: View {
             .onChange(of: session.focusToken) { _, _ in
                 // A new tap or search shows its own results.
                 leaveLookup()
-                if session.focusedTab == .dictionary, let w = session.selectedWord {
+                if session.focusedTab == .dictionary, let w = session.dictionaryWord {
                     query = w
                     indexQuery = w
                     browser.close()
@@ -146,11 +151,11 @@ struct DictionaryView: View {
                     beginLookup() // folded / narrowed mid-search: the index comes back under the bar
                 }
             }
-            .task(id: "\(session.selectedWord ?? "")-\(session.activeDictionaryPath ?? "")") {
-                if query.isEmpty, let w = session.selectedWord {
+            .task(id: "\(session.dictionaryWord ?? "")-\(session.activeDictionaryPath ?? "")") {
+                if query.isEmpty, let w = session.dictionaryWord {
                     query = w
                 }
-                if indexQuery.isEmpty, let w = session.selectedWord {
+                if indexQuery.isEmpty, let w = session.dictionaryWord {
                     indexQuery = w
                 }
                 // Badges are refreshed by session navigation (debounced).
@@ -250,6 +255,7 @@ struct DictionaryView: View {
         if let browsed = browser.browsed {
             TopicBrowsedList(backTitle: backTitle, browsed: browsed, onBack: { browser.close() }) { entry in
                 entryRow(entry)
+                    .environment(\.entryStrong, TaggedTwin.normalize(entry.topic))
             }
         } else {
             content
@@ -273,11 +279,13 @@ struct DictionaryView: View {
                 Section {
                     StudyContextCard(
                         locationLabel: session.locationLabel,
-                        spanishWord: session.selectedWord.flatMap {
+                        word: session.dictionaryStudy.word.flatMap {
                             StrongResolve.isPlausibleSpanishGloss($0) ? $0 : nil
                         },
-                        strongCode: session.lexiconStrongForSearchBar,
-                        subtitle: "Entradas del diccionario para esta palabra"
+                        wordLabel: session.label(ofWord: session.dictionaryStudy.word),
+                        strongCode: session.dictionaryStudy.number,
+                        subtitle: session.dictionaryResults.first?.wordThere?.sentence
+                            ?? session.dictionaryLemma.map { "Aquí, una forma de «\($0)»" } ?? "Entradas del diccionario para esta palabra"
                     )
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 4, trailing: 12))
                     .listRowBackground(Color.clear)
@@ -285,6 +293,8 @@ struct DictionaryView: View {
                 }
                 ForEach(session.dictionaryResults) { entry in
                     entryRow(entry)
+                        // (Vine and Tuggy have theirs under the numbers.)
+                        .environment(\.entryStrong, TaggedTwin.normalize(entry.topic))
                 }
             }
             .listStyle(.plain)
@@ -342,11 +352,11 @@ struct DictionaryView: View {
         TopicIndexPane(
             browser: browser,
             path: session.activeDictionaryPath,
-            query: indexQuery,
+            query: indexWord,
             emptyModuleText: "Elija un diccionario para ver su índice.",
             onOpen: onOpen,
             onStep: { delta in
-                browser.step(delta, query: indexQuery, path: session.activeDictionaryPath, store: store)
+                browser.step(delta, query: indexWord, path: session.activeDictionaryPath, store: store)
             }
         ) { row, highlighted in
             DictionaryIndexRow(topic: row.topic, highlighted: highlighted)
@@ -354,7 +364,7 @@ struct DictionaryView: View {
     }
 
     private var backTitle: String {
-        if let w = session.selectedWord, !w.isEmpty {
+        if let w = session.dictionaryStudy.word, !w.isEmpty {
             return "Volver a «\(w)»"
         }
         return "Volver a los resultados"

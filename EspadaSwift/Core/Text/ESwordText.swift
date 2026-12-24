@@ -891,12 +891,13 @@ enum ESwordText {
     static func stripInterlinearNotation(_ input: String) -> String {
         var s = input
 
-        // Purple morphology tags that carry no Strong number: <sup> PB</sup>, <sup> XD</sup>.
+        // Purple morphology tags that carry no Strong number: <sup> PB</sup>, <sup> XD</sup>, and
+        // those of a word with what is written on to it: <sup> PB, XD</sup>, <sup> PL, VqAT---C</sup>.
         // Restricted to the interlinear morph purple (#804DB3): #800080 is the *lemma*
         // colour in Strong lexicon articles and must never be eaten here.
         s = replace(
             s,
-            pattern: #"(?is)<span[^>]*color\s*[:=]\s*["']?#?804DB3[^>]*>\s*(?:<sup[^>]*>)?\s*([A-Za-z]{1,6})\s*(?:</sup>)?\s*</span>"#
+            pattern: #"(?is)<span[^>]*color\s*[:=]\s*["']?#?804DB3[^>]*>\s*(?:<sup[^>]*>)?[\s:]*(?:[A-Z]{1,6}|(?-i:(?![HG]\d)[A-Z][A-Za-z0-9\-]{0,11}(?:,\s*[A-Z][A-Za-z0-9\-]{0,11})*))?\s*(?:</sup>)?\s*</span>"#
         ) { _ in " " }
 
         // Morphology run between the last Strong and the Spanish gloss (Greek NT):
@@ -908,12 +909,12 @@ enum ESwordText {
         // no `<blu>` at all and are left untouched — there, text after `</num>` is Scripture.
         //
         // Every token is still shape-checked (must carry a capital, like `DNSM`, `VAAI3S`,
-        // `RP-GSM`, `PA`, `C`) so an unknown `<blu>` module that puts real lowercase
-        // Spanish in this slot keeps its words.
+        // `RP-GSM`, `PA`, `C`, or `VFAI3S~VPAI3S` where two are possible) so an unknown `<blu>`
+        // module that puts real lowercase Spanish in this slot keeps its words.
         if s.range(of: #"(?i)<blu>"#, options: .regularExpression) != nil {
             s = replace(
                 s,
-                pattern: #"(?i)(</num>)((?:\s+[A-Za-z][A-Za-z0-9\-]{0,11}){1,6})(?=\s*<blu>)"#
+                pattern: #"(?i)(</num>)((?:\s+[A-Za-z][A-Za-z0-9\-~]{0,19}){1,6})(?=\s*<blu>)"#
             ) { m in
                 let tokens = m[2].split(whereSeparator: \.isWhitespace)
                 let allMorph = tokens.allSatisfy { $0.contains(where: \.isUppercase) }
@@ -931,9 +932,10 @@ enum ESwordText {
 
         // Untranslated-particle placeholders. iRV marks a Hebrew particle that has no
         // Spanish equivalent (אֵת, pronominal suffixes) with a bullet — sometimes wrapped
-        // in <blu>, sometimes bare between two glosses. The Strong code is kept; only the
-        // bullet is dropped, so `Jehová • es mi pastor` reads `Jehová es mi pastor`.
-        s = replace(s, pattern: #"(?i)<blu>\s*[•·‒–—]\s*</blu>"#) { _ in " " }
+        // in <blu>, sometimes bare between two glosses, and a Spanish word that stands for no
+        // original one with a bullet in place of that: `<heb>•</heb> <blu>Ahora,</blu>`. The Strong
+        // code is kept; only the bullet is dropped, so `Jehová • es mi pastor` reads `Jehová es mi pastor`.
+        s = replace(s, pattern: #"(?i)<(blu|heb|grk)>\s*[•·‒–—]\s*</\1>"#) { _ in " " }
         // With its gap where a stop follows or an opening mark stands before: «todo •, tu deseo»,
         // «¿ • Has comido».
         s = replace(s, pattern: #"\s*[•·]\s*(?=[.,;:!?»)])"#) { _ in "" }

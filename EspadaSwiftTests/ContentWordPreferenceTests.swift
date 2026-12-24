@@ -415,6 +415,777 @@ final class TappedWordNumberTests: XCTestCase {
         XCTAssertNil(StudySession(defaults: try XCTUnwrap(settings)).wordLink)
     }
 
+    // MARK: - A number, or a word, looked up by itself
+
+    /// A dictionary with these topics.
+    private func dictionary(_ name: String, _ topics: [String]) async throws -> String {
+        let store = try XCTUnwrap(store)
+        let file = try module(name, "dcti", store) { d in
+            try d.execute(sql: "CREATE TABLE Dictionary (Topic TEXT, Definition TEXT)")
+            for topic in topics { try d.execute(sql: "INSERT INTO Dictionary VALUES (?, ?)", arguments: [topic, "Artículo de \(topic)."]) }
+        }
+        await store.rescan()
+        return try XCTUnwrap(store.modules.first { $0.filename == file }?.path)
+    }
+
+    /// «Eva en casa», in a Bible without numbers.
+    private func evaAtHome() async throws -> StudySession {
+        let (session, lexicons) = try await reading(
+            [("Eva en casa.", "<grk>ε1</grk> e <num>G2096</num> N <blu>Eva</blu> <grk>γ2</grk> g <num>G1722</num> P <blu>en</blu> <grk>δ3</grk> d <num>G3614</num> N <blu>casa.</blu>")],
+            lexicons: [(first: ["G2096", "G3614", "G25"], last: [])])
+        session.setActiveModule(path: lexicons[0], kind: .lexicon)
+        return session
+    }
+
+    /// «Tierra» tapped, and then G25 typed in Léxico or opened from an entry: the card said that G25 is «tierra».
+    func test_aNumberLookedUpByItself_isNotThatOfTheWordBefore() async throws {
+        let session = try await evaAtHome()
+        session.activeDictionaryPath = try await dictionary("Diccionario de prueba", ["EVA", "CASA"])
+        for look in [{ session.searchLexicon($0) }, { session.tapStrong($0) }] as [(String) -> Void] {
+            try tap("Eva", in: session)
+            try await settle(session, "Eva")
+            XCTAssertEqual(session.wordOfNumber, "Eva")
+            XCTAssertEqual(session.dictionaryStudy.number, "G2096")
+
+            look("G25")
+            try await settle(session, "G25")
+            XCTAssertEqual(session.lexiconEntry?.topic, "G25")
+            XCTAssertEqual(session.wordOfNumber, "Su artículo", "what its entry says: the verse has no word for it")
+            XCTAssertEqual(session.lexiconStudyContext.spanishWord, "Su artículo")
+            XCTAssertEqual(session.contextBannerText, "Juan 3:16 · «Su artículo» → G25")
+            // Diccionario stays where it was, on a word that does not have that number.
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), ["EVA"])
+            XCTAssertEqual(session.dictionaryStudy.word, "Eva")
+            XCTAssertNil(session.dictionaryStudy.number)
+            XCTAssertEqual(session.dictionaryWord, "Eva")
+
+            // The verse has another word for this one.
+            look("G3614")
+            try await settle(session, "G3614")
+            XCTAssertEqual(session.wordOfNumber, "casa")
+            XCTAssertEqual(session.lexiconStudyContext.spanishWord, "casa")
+            XCTAssertTrue(session.contextBannerText?.hasPrefix("Juan 3:16 · «casa» → G3614") ?? false, session.contextBannerText ?? "")
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), ["EVA"])
+
+            try tap("Eva", in: session)
+            try await settle(session, "Eva again")
+            look("G2096")
+            try await settle(session, "its own")
+            XCTAssertEqual(session.wordOfNumber, "Eva")
+            XCTAssertEqual(session.dictionaryStudy.number, "G2096", "its own number stays its own")
+        }
+    }
+
+    /// The first number brought its word, and Diccionario stayed on that one for the second.
+    func test_oneNumberAfterAnother_bringsItsOwnWord() async throws {
+        let session = try await evaAtHome()
+        session.activeDictionaryPath = try await dictionary("Diccionario de prueba", ["EVA", "CASA"])
+        for look in [{ session.searchLexicon($0) }, { session.tapStrong($0) }] as [(String) -> Void] {
+            session.clearSelection()
+            for (number, word, topics) in [("G2096", "Eva", ["EVA"]), ("G3614", "casa", ["CASA"]), ("G25", "Su artículo", []), ("G2096", "Eva", ["EVA"])] {
+                look(number)
+                try await settle(session, number)
+                XCTAssertEqual(session.dictionaryResults.map(\.topic), topics, number)
+                XCTAssertEqual(session.selectedWord, word, number)
+                XCTAssertNil(session.alone, number)
+            }
+            // A word tapped stays, as ever.
+            try tap("Eva", in: session)
+            try await settle(session, "Eva")
+            look("G3614")
+            try await settle(session, "after a word")
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), ["EVA"])
+            XCTAssertEqual(session.alone, .number)
+        }
+    }
+
+    /// «Amó» is no «amo», and a number typed made it one: it was taken for a word typed, which is looked for in the index too.
+    func test_aNumberTyped_isNoWordTyped() async throws {
+        let (session, lexicons) = try await reading(
+            [("Eva amó.", "<grk>ε1</grk> e <num>G2096</num> N <blu>Eva</blu> <grk>ἠγάπησεν2</grk> eg <num>G25</num> V <blu>amó.</blu>")],
+            lexicons: [(first: ["G2096", "G25"], last: [])])
+        session.setActiveModule(path: lexicons[0], kind: .lexicon)
+        session.activeDictionaryPath = try await dictionary("Diccionario de prueba", ["Amo", "Eva"])
+        try tap("amó", in: session)
+        try await settle(session, "amó")
+        XCTAssertTrue(session.dictionaryResults.isEmpty)
+        for number in ["G25", "G2096"] {
+            session.searchLexicon(number)
+            try await settle(session, number)
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), [], number)
+        }
+        session.searchDictionary("amó")
+        try await settle(session, "typed")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Amo"], "a word typed may lack its accent, or have one too many")
+    }
+
+    /// ⓧ while a number is being looked up, or no dictionary to look it up in: it said «Buscando…» until the next one.
+    func test_nothingGoesOnLoading_thatIsNotLookedUp() async throws {
+        let session = try await evaAtHome()
+        session.activeDictionaryPath = nil
+        session.searchDictionary("G2096")
+        try await settle(session, "no dictionary")
+        XCTAssertTrue(session.dictionaryError?.hasPrefix("Seleccione") ?? false, "it says what to do")
+        session.activeDictionaryPath = try await dictionary("Diccionario de prueba", ["EVA"])
+        try tap("Eva", in: session)
+        session.clearSelection()
+        try await settle(session, "a word")
+        session.searchDictionary("G2096")
+        session.clearSelection()
+        try await settle(session, "a number")
+        XCTAssertNil(session.selectedWord)
+        XCTAssertTrue(session.dictionaryResults.isEmpty)
+    }
+
+    /// The other way about: a word typed in Diccionario over the one before it. (With ⓧ that one goes, and its number.)
+    func test_aWordTypedInTheDictionary_doesNotHaveTheNumberBefore() async throws {
+        let session = try await evaAtHome()
+        session.activeDictionaryPath = try await dictionary("Diccionario de prueba", ["EVA", "CASA"])
+        try tap("Eva", in: session)
+        try await settle(session, "Eva")
+        session.searchDictionary("Eva")
+        try await settle(session, "the same")
+        XCTAssertEqual(session.dictionaryStudy.number, "G2096", "the same word has it still")
+
+        session.searchDictionary("Marta")
+        try await settle(session, "Marta")
+        XCTAssertEqual(session.contextBannerText, "Juan 3:16 · «Marta»")
+        XCTAssertTrue(session.dictionaryResults.isEmpty, "not the entry of the word before")
+        XCTAssertTrue(session.dictionaryError?.contains("«Marta»") ?? false)
+        XCTAssertNil(session.dictionaryStudy.number)
+        XCTAssertNil(session.lookedUp.number)
+        // Léxico stays on its number, and that one is of its own word.
+        XCTAssertEqual(session.lexiconEntry?.topic, "G2096")
+        XCTAssertEqual(session.wordOfNumber, "Eva")
+        XCTAssertEqual(session.lexiconStudyContext.spanishWord, "Eva")
+
+        let again = StudySession(defaults: try XCTUnwrap(settings))
+        again.store = store
+        await again.reloadLexicon()
+        XCTAssertEqual(again.contextBannerText, "Juan 3:16 · «Marta»", "after a relaunch too")
+        XCTAssertEqual(again.wordOfNumber, "Eva")
+
+        // The number that Léxico is still on is that of this word.
+        session.searchDictionary("eva")
+        try await settle(session, "Eva again")
+        XCTAssertNil(session.alone)
+        XCTAssertEqual(session.dictionaryStudy.number, "G2096")
+
+        session.searchDictionary("casa")
+        try await settle(session, "casa")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["CASA"])
+        try tap("casa", in: session)
+        try await settle(session, "casa, tapped")
+        XCTAssertEqual(session.dictionaryStudy.number, "G3614", "a word tapped has its own")
+        session.searchDictionary("Marta")
+        session.clearSelection()
+        XCTAssertNil(session.alone)
+    }
+
+    /// Vine has all of its entries under the numbers: none ever opened from the Bible.
+    func test_aDictionaryUnderTheNumbers_opensThatOfTheWord() async throws {
+        let session = try await evaAtHome()
+        let vine = try await dictionary("Vine de prueba", ["G2096", "G0025"])
+        session.activeDictionaryPath = vine
+        try tap("Eva", in: session)
+        try await settle(session, "Eva")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["G2096"])
+        XCTAssertNil(session.dictionaryError)
+        XCTAssertEqual(session.dictionaryStudy.word, "Eva")
+        XCTAssertEqual(session.dictionaryStudy.number, "G2096")
+        await session.refreshAvailability()
+        XCTAssertEqual(session.dictionaryAvailability[vine], true, "and it has the green dot")
+
+        try tap("casa", in: session)
+        try await settle(session, "casa")
+        XCTAssertTrue(session.dictionaryResults.isEmpty)
+        XCTAssertTrue(session.dictionaryError?.contains("«casa»") ?? false, "it has none for this one")
+        await session.refreshAvailability()
+        XCTAssertEqual(session.dictionaryAvailability[vine], false)
+
+        // A number from an entry, whose word that is not.
+        session.tapStrong("G25")
+        try await settle(session, "G25")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["G0025"])
+        XCTAssertEqual(session.dictionaryStudy.word, "Su artículo", "not «casa»")
+        XCTAssertEqual(session.dictionaryStudy.number, "G25")
+        XCTAssertEqual(session.dictionaryWord, "Su artículo", "in the search field, too")
+        // One typed there: it was looked for as if it were a word, and nothing was said.
+        try tap("casa", in: session)
+        try await settle(session, "casa again")
+        session.searchDictionary("g2096")
+        XCTAssertEqual(session.focusedTab, .dictionary, "it stays there")
+        XCTAssertTrue(session.isLoadingDictionary && session.dictionaryResults.isEmpty && session.dictionaryError == nil, "and not with what it had for the word before")
+        try await settle(session, "g2096")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["G2096"])
+        XCTAssertEqual(session.dictionaryStudy.word, "Eva", "the word that the verse has for it")
+        XCTAssertEqual(session.lexiconEntry?.topic, "G2096")
+        session.searchDictionary("G26")
+        try await settle(session, "G26")
+        XCTAssertTrue(session.dictionaryResults.isEmpty)
+        XCTAssertTrue(session.dictionaryError?.contains("«G26»") ?? false, session.dictionaryError ?? "nothing said")
+        // Nobody has looked for the number of a word typed.
+        try tap("Eva", in: session)
+        try await settle(session, "Eva again")
+        session.searchDictionary("Marta")
+        try await settle(session, "Marta")
+        XCTAssertTrue(session.dictionaryResults.isEmpty)
+    }
+
+    /// One with both opens the word. And a number without its letter is no Strong number: 26 is one of Thompson's subjects.
+    func test_aDictionaryUnderWords_isAskedForTheWordFirst_andNoneForABareNumber() async throws {
+        let session = try await evaAtHome()
+        session.activeDictionaryPath = try await dictionary("Tuggy de prueba", ["Eva", "G2096", "G3614"])
+        try tap("Eva", in: session)
+        try await settle(session, "Eva")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Eva"])
+        try tap("casa", in: session)
+        try await settle(session, "casa")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["G3614"])
+
+        let thompson = try await dictionary("Cadena de prueba", ["2096", "3614"])
+        session.setActiveModule(path: thompson, kind: .dictionary)
+        try await settle(session, "another dictionary")
+        XCTAssertTrue(session.dictionaryResults.isEmpty)
+        await session.refreshAvailability()
+        XCTAssertEqual(session.dictionaryAvailability[thompson], false)
+    }
+
+    /// «Amó» opens «Amor», the article of its meaning, which a number opened from an entry leaves there.
+    /// They did the same at each verse gone to by hand, by a reference in the article itself as well.
+    func test_anotherVerse_leavesThePanesOfTheWordOnTheScreen() async throws {
+        let (session, lexicons) = try await reading(
+            [("Hija Ana, hija Eva.", twoDaughters), ("Eva.", "<grk>ε1</grk> e <num>G2096</num> N <blu>Eva</blu>")],
+            lexicons: [(first: ["G2364", "G25"], last: [])])
+        let store = try XCTUnwrap(store)
+        let files = try [["Hija"], ["HIJA", "Eva"]].enumerated().map { try slow("Dictionary", "dcti", store, 5 + $0, first: $1) }
+            + [module("Otro léxico de prueba", "lexi", store) { d in
+                try d.execute(sql: "CREATE TABLE Lexicon (Topic TEXT, Definition TEXT)")
+                try d.execute(sql: "INSERT INTO Lexicon VALUES ('G2364', 'Otro artículo.')")
+            }]
+        await store.rescan()
+        let paths = try files.map { file in try XCTUnwrap(store.modules.first { $0.filename == file }?.path) }
+        session.setActiveModule(path: lexicons[0], kind: .lexicon)
+        session.setActiveModule(path: paths[0], kind: .dictionary)
+        try tap("Hija", in: session)
+        try await settle(session, "Hija")
+        XCTAssertEqual(session.lexiconEntry?.topic, "G2364")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Hija"])
+
+        @MainActor func stays(_ what: String, inBoth: Bool = true, _ go: () -> Void) async {
+            let read = expectation(description: "\(what): a pane is read again")
+            read.isInverted = true
+            withObservationTracking {
+                _ = session.isLoadingDictionary
+                if inBoth { _ = (session.isLoadingLexicon, session.isResolvingStrongs) }
+            } onChange: { read.fulfill() }
+            go()
+            await fulfillment(of: [read], timeout: 0.6)
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Hija"], what)
+            if inBoth { XCTAssertEqual(session.lexiconEntry?.topic, "G2364", what) }
+        }
+        await stays("the next verse") { session.goTo(verse: 17) }
+        await stays("another passage") { session.goTo(book: 43, chapter: 3, verse: 16) }
+        // A number of the article is opened in Léxico, and the article stays.
+        await stays("a number in Léxico", inBoth: false) { session.searchLexicon("G25") }
+        try await settle(session, "G25")
+        XCTAssertEqual(session.lexiconEntry?.topic, "G25")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Hija"])
+
+        // What was asked for a moment before is not passed over, though the old one is still there.
+        try tap("Hija", in: session)
+        try await settle(session, "Hija again")
+        session.setActiveModule(path: paths[1], kind: .dictionary)
+        session.goTo(verse: 17)
+        try await settle(session, "another dictionary")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["HIJA"])
+        session.setActiveModule(path: paths[2], kind: .lexicon)
+        session.goTo(verse: 16)
+        try await settle(session, "another lexicon")
+        XCTAssertEqual(session.lexiconEntry?.plain, "Otro artículo.")
+        session.searchDictionary("Eva")
+        try await settle(session, "Eva")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Eva"])
+    }
+
+    /// Nothing is read again while `go` does its work, and a while after: in Diccionario, or in Léxico and Comentario too.
+    private func nothingIsRead(_ session: StudySession, _ what: String, inAll: Bool = false, _ go: () throws -> Void) async rethrows {
+        let read = expectation(description: "\(what): a pane is read again")
+        read.isInverted = true
+        withObservationTracking {
+            _ = session.isLoadingDictionary
+            if inAll { _ = (session.isLoadingLexicon, session.isLoadingCommentary) }
+        } onChange: { read.fulfill() }
+        try go()
+        await fulfillment(of: [read], timeout: 0.6)
+    }
+
+    /// Two verses, with a dictionary, a lexicon and a commentary of their own.
+    private func twoVerses(_ topics: [String]) async throws -> (session: StudySession, dictionary: String, commentary: String, lexicon: String) {
+        let (session, lexicons) = try await reading(
+            [("Hija Ana, hija Eva.", twoDaughters), ("Eva.", "<grk>ε1</grk> e <num>G2096</num> N <blu>Eva</blu>")],
+            lexicons: [(first: ["G2364", "G2096"], last: [])])
+        session.setActiveModule(path: lexicons[0], kind: .lexicon)
+        let one = try await dictionary("Diccionario de prueba", topics)
+        session.setActiveModule(path: one, kind: .dictionary)
+        let store = try XCTUnwrap(store)
+        let notes = try module("Comentario de prueba", "cmti", store) { d in
+            try d.execute(sql: "CREATE TABLE Books (Book INT, Comments TEXT)")
+            try d.execute(sql: "INSERT INTO Books VALUES (43, 'Del libro.')")
+        }
+        await store.rescan()
+        let commentary = try XCTUnwrap(store.modules.first { $0.filename == notes }?.path)
+        session.commentaryBookScope = true
+        session.setActiveModule(path: commentary, kind: .commentary)
+        try await settle(session, "the modules")
+        return (session, one, commentary, lexicons[0])
+    }
+
+    /// The app spells it as the dictionary does.
+    func test_aWordSpelledAnew_isTheSameWord() async throws {
+        let (session, _, _, _) = try await twoVerses(["Justificación", "Eva"])
+        session.searchDictionary("justificacion")
+        try await settle(session, "typed")
+        XCTAssertEqual(session.selectedWord, "Justificación")
+        XCTAssertEqual(session.wordSource, .typed)
+        await nothingIsRead(session, "the next verse") { session.goTo(verse: 17) }
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Justificación"])
+    }
+
+    /// Brought in again under the same name, it has another text.
+    func test_aModuleReplaced_isReadAgain() async throws {
+        let (session, dictionary, commentary, lexicon) = try await twoVerses(["Hija", "Eva"])
+        try tap("Hija", in: session)
+        try await settle(session, "Hija")
+        for _ in 0..<100 where session.commentaryEntries.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(session.commentaryEntries.map(\.plain), ["Del libro."])
+        XCTAssertEqual(session.dictionaryResults.map(\.plain), ["Artículo de Hija."])
+        XCTAssertEqual(session.lexiconEntry?.plain, "Su artículo.")
+        // (Another file: what is open is read on, whatever has its name now.)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("again \(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        var files: [URL] = []
+        for (path, table, text) in [(dictionary, "Dictionary", "Definition"), (commentary, "Books", "Comments"), (lexicon, "Lexicon", "Definition")] {
+            let file = folder.appendingPathComponent((path as NSString).lastPathComponent)
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: file)
+            try await DatabaseQueue(path: file.path).write { d in try d.execute(sql: "UPDATE \(table) SET \(text) = 'Otro texto.' WHERE rowid < 9") }
+            files.append(file)
+        }
+        let imported = await store?.importFiles(from: files)
+        XCTAssertEqual(imported?.ok, 3)
+        session.goTo(verse: 17)
+        for _ in 0..<100 where session.commentaryEntries.map(\.plain) != ["Otro texto."] { try await Task.sleep(for: .milliseconds(20)) }
+        try await settle(session, "the next verse")
+        XCTAssertEqual(session.dictionaryResults.map(\.plain), ["Otro texto."])
+        XCTAssertEqual(session.commentaryEntries.map(\.plain), ["Otro texto."])
+        XCTAssertEqual(session.lexiconEntry?.plain, "Otro texto.")
+    }
+
+    /// Another dictionary, and at once a number with a word of its own: what was still being read for the word before was taken for this one's.
+    func test_anAnswerThatComesLate_isNotThatOfTheNextWord() async throws {
+        // (A Bible with numbers has the word of each at once.)
+        let (session, lexicons) = try await reading([("Hija <num>G2364</num> Ana, hija de Eva <num>G2096</num>.", twoDaughters)], lexicons: [(first: ["G2364", "G2096"], last: [])])
+        session.setActiveModule(path: lexicons[0], kind: .lexicon)
+        let store = try XCTUnwrap(store), file = try slow("Dictionary", "dcti", store, 7, first: ["HIJA", "EVA"]), early = try await dictionary("Diccionario de prueba", ["Hija", "Eva"])
+        let late = try XCTUnwrap(store.modules.first { $0.filename == file }?.path)
+        for wait in [0, 2, 5, 10, 20] {
+            session.setActiveModule(path: early, kind: .dictionary)
+            session.clearSelection()
+            session.searchLexicon("G2364")
+            try await settle(session, "G2364")
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Hija"])
+            session.setActiveModule(path: late, kind: .dictionary)
+            if wait > 0 { try await Task.sleep(for: .milliseconds(wait)) }
+            session.searchLexicon("G2096")
+            try await settle(session, "G2096")
+            XCTAssertEqual(session.selectedWord, "Eva")
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), ["EVA"], "after \(wait) ms")
+        }
+    }
+
+    func test_theArticleOfTheMeaning_staysWhenANumberIsOpened() async throws {
+        let (session, lexicons) = try await reading(
+            [("Eva amó.", "<grk>ε1</grk> e <num>G2096</num> N <blu>Eva</blu> <grk>ἠγάπησεν2</grk> eg <num>G25</num> V <blu>amó.</blu>")],
+            lexicons: [(first: ["G2096", "G25"], last: [])])
+        let store = try XCTUnwrap(store)
+        try glosses(store)
+        let mine = try await dictionary("Diccionario de prueba", ["Amo", "Amor", "Eva"]), other = try await dictionary("Otro de prueba", ["Amo", "Amorreo", "Eva"])
+        session.activeDictionaryPath = mine
+        session.setActiveModule(path: lexicons[0], kind: .lexicon)
+        try tap("amó", in: session)
+        try await settle(session, "amó")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Amor"])
+        XCTAssertEqual(session.dictionaryResults.first?.relatedStrong, "G25")
+        // The dots know of it.
+        await session.refreshAvailability()
+        XCTAssertEqual(session.dictionaryAvailability, [mine: true, other: false])
+
+        for number in ["G25", "G2096", "G26"] {
+            await nothingIsRead(session, number) { session.tapStrong(number) }
+            try await settle(session, number)
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Amor"], "Diccionario is still on «amó»")
+            XCTAssertEqual(session.dictionaryResults.first?.relatedStrong, "G25", number)
+        }
+        session.tapStrong("G2096")
+        try await settle(session, "G2096")
+        XCTAssertEqual(session.wordOfNumber, "Eva")
+        await session.refreshAvailability()
+        XCTAssertEqual(session.dictionaryAvailability, [mine: true, other: false])
+        XCTAssertEqual(session.dictionaryStudy.word, "amó")
+        XCTAssertNil(session.dictionaryStudy.number)
+        // And a word typed there has none.
+        session.searchDictionary("Eva")
+        try await settle(session, "Eva")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Eva"])
+        await session.refreshAvailability()
+        XCTAssertEqual(session.dictionaryAvailability, [mine: true, other: true])
+    }
+
+    /// The commentary of the verse was read again too, for a word or a number opened from it, and was back at its top.
+    func test_theCommentaryOfTheVerse_staysForAWordOrANumberOfIt() async throws {
+        let (session, lexicons) = try await reading(
+            [("Hija Ana, hija Eva.", twoDaughters), ("Eva.", "<grk>ε1</grk> e <num>G2096</num> N <blu>Eva</blu>")], lexicons: [(first: ["G2364", "G25"], last: [])])
+        let store = try XCTUnwrap(store)
+        let files = try ["Comentario de prueba", "Otro comentario de prueba"].map { name in
+            try module(name, "cmti", store) { d in
+                try d.execute(sql: "CREATE TABLE Verses (Book INT, ChapterBegin INT, ChapterEnd INT, VerseBegin INT, VerseEnd INT, Comments TEXT)")
+                for verse in [16, 17] { try d.execute(sql: "INSERT INTO Verses VALUES (43, 3, 3, ?, ?, ?)", arguments: [verse, verse, "\(name), \(verse)."]) }
+            }
+        }
+        await store.rescan()
+        let paths = try files.map { file in try XCTUnwrap(store.modules.first { $0.filename == file }?.path) }
+        session.setActiveModule(path: lexicons[0], kind: .lexicon)
+        session.setActiveModule(path: paths[0], kind: .commentary)
+        await session.reloadCommentary()
+        XCTAssertEqual(session.commentaryEntries.map(\.plain), ["Comentario de prueba, 16."])
+
+        for (what, go) in [
+            ("a number", { session.tapStrong("G25") }), ("a word", { try self.tap("Hija", in: session) }), ("a number typed", { session.searchLexicon("G25") }),
+            ("the same verse", { session.selectVerse(16) }),
+        ] as [(String, () throws -> Void)] {
+            let read = expectation(description: "\(what): the commentary is read again")
+            read.isInverted = true
+            withObservationTracking { _ = session.isLoadingCommentary } onChange: { read.fulfill() }
+            try go()
+            await fulfillment(of: [read], timeout: 0.6)
+            try await settle(session, what)
+            XCTAssertEqual(session.commentaryEntries.map(\.plain), ["Comentario de prueba, 16."], what)
+        }
+        // Another verse has another one, by a tap in it as well, and so has another commentary.
+        session.selectVerse(17)
+        for _ in 0..<100 where session.commentaryEntries.first?.plain != "Comentario de prueba, 17." { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(session.commentaryEntries.map(\.plain), ["Comentario de prueba, 17."])
+        let hija = try XCTUnwrap(store.tokenizeVerse(raw: "Hija Ana, hija Eva.", verse: 16).first)
+        session.tapWord(hija, verseNumber: 16)
+        for _ in 0..<100 where session.commentaryEntries.first?.plain != "Comentario de prueba, 16." { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(session.commentaryEntries.map(\.plain), ["Comentario de prueba, 16."])
+        session.setActiveModule(path: paths[1], kind: .commentary)
+        for _ in 0..<100 where session.commentaryEntries.first?.plain != "Otro comentario de prueba, 16." { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(session.commentaryEntries.map(\.plain), ["Otro comentario de prueba, 16."])
+        try await settle(session, "all of it")
+    }
+
+    // MARK: - The word of another Bible
+
+    /// A lexicon with the Spanish of all numbers, for the articles of their meaning.
+    private func glosses(_ store: ModuleStore) throws {
+        _ = try module("Strong de prueba", "lexi", store) { d in
+            try d.execute(sql: "CREATE TABLE Lexicon (Topic TEXT, Definition TEXT)")
+            for (topic, words) in [("G25", "amar: amado, amar"), ("G26", "de G25; amor: amado, amor"), ("H1293", "bendición: bendición, estanque")] + (5001...6100).map({ ("H\($0)", "algo: palabra, otra") }) {
+                try d.execute(sql: "INSERT INTO Lexicon VALUES (?, ?)", arguments: [topic, "<p>\(words).</p>"])
+            }
+        }
+    }
+
+    private let evaLoved = "<grk>ε1</grk> e <num>G2096</num> N <blu>Eva</blu> <grk>ἠγάπησεν2</grk> eg <num>G25</num> V <blu>amó</blu> <grk>ἐν3</grk> en <num>G1722</num> P <blu>en</blu> <grk>δ4</grk> d <num>G3614</num> N <blu>casa.</blu>"
+
+    /// «Jardín», "garden" and גַּן are «huerto» in the interlinear, and so in the dictionaries.
+    func test_theWordOfAnotherBible_opensThatOfTheInterlinear() async throws {
+        for (text, words) in [
+            ("Mujer <num>G2096</num> quiso <num>G25</num> en <num>G1722</num> hogar <num>G3614</num>.", ["Mujer", "quiso", "hogar", "en"]),
+            ("The woman <num>G2096</num> liked <num>G25</num> to be at the home <num>G3614</num> and in <num>G1722</num>.", ["woman", "liked", "home", "in"]),
+            ("אשה <num>G2096</num> אהב <num>G25</num> בית <num>G3614</num>.", ["אשה", "אהב", "בית"]),
+        ] {
+            let (session, _) = try await reading([(text, evaLoved), (text, evaLoved)])
+            let store = try XCTUnwrap(store)
+            try glosses(store)
+            let spanish = try await dictionary("Diccionario de prueba", ["Dios", "Tierra", "Eva", "Amor", "Casa"]), english = try await dictionary("Dictionary", ["God", "Earth", "Eva", "Casa"])
+            let other = try await dictionary("Otro de prueba", ["Dios", "Tierra", "Abel"])
+            session.activeDictionaryPath = spanish
+            for (word, (there, topics)) in zip(words, [("Eva", ["Eva"]), ("amó", ["Amor"]), ("casa", ["Casa"]), (nil, [])] as [(String?, [String])]) {
+                session.selectVerse(16)
+                try tap(word, in: session)
+                try await settle(session, word)
+                XCTAssertEqual(session.dictionaryResults.map(\.topic), topics, word)
+                XCTAssertEqual(session.dictionaryResults.first?.wordThere?.sentence, there.map { "En el interlineal: «\($0)»" }, word)
+                XCTAssertEqual(session.selectedWord, word, "it stays the word studied")
+                await session.refreshAvailability()
+                XCTAssertEqual([spanish, english, other].map { session.dictionaryAvailability[$0] }, [!topics.isEmpty, false, false], word)
+                // It is the same in the next verse and after a launch, and is not looked for again.
+                if !topics.isEmpty { await nothingIsRead(session, "the next verse") { session.goTo(verse: 17) } }
+                let again = StudySession(defaults: try XCTUnwrap(settings))
+                again.store = store
+                await again.restoreStudyQueries()
+                XCTAssertEqual(again.dictionaryResults.map(\.topic), topics, "\(word), after a launch")
+                XCTAssertEqual(again.dictionaryResults.first?.wordThere, session.dictionaryResults.first?.wordThere, word)
+            }
+            session.setActiveModule(path: other, kind: .dictionary)
+            try await settle(session, "another dictionary")
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), [])
+        }
+    }
+
+    /// The number over the word is the word's: «amó» opened «Amor», and its G25 nothing.
+    func test_aNumberTappedInTheVerse_opensWhatItsWordDoes() async throws {
+        let (session, _) = try await reading([("Mujer <num>G2096</num> amó <num>G25</num> en <num>G1722</num> hogar <num>G3614</num>.", evaLoved)])
+        let store = try XCTUnwrap(store)
+        try glosses(store)
+        session.activeDictionaryPath = try await dictionary("Diccionario de prueba", ["Dios", "Eva", "Amor", "Casa"])
+        for (number, word, topic) in [("G25", "amó", "Amor"), ("G2096", "Mujer", "Eva"), ("G3614", "hogar", "Casa")] {
+            session.ensureTokensForSelectedVerse()
+            let token = try XCTUnwrap(session.selectedVerseTokens.first { $0.kind == .strong && $0.text == number }, number)
+            session.tapStrong(number, verseNumber: 16, token: token)
+            try await settle(session, number)
+            XCTAssertEqual(session.selectedWord, word)
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), [topic], number)
+            try tap(word, in: session)
+            try await settle(session, word)
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), [topic], word)
+        }
+    }
+
+    /// «Come» and «pan» are other words than "come" and "pan": in a dictionary in Spanish an English one is first what the interlinear has for it.
+    func test_anEnglishWord_isNotTheSpanishOneWrittenLikeIt() async throws {
+        let (session, _) = try await reading([("The son <num>G2096</num> and the pan <num>G3614</num>.", evaLoved)])
+        let spanish = try await dictionary("Diccionario de prueba", ["Dios", "Pan", "Casa", "Eva"]), english = try await dictionary("Dictionary", ["God", "Pan", "Casa", "Son"])
+        for (path, word, topic, there) in [(spanish, "pan", "Casa", "casa"), (english, "pan", "Pan", nil), (spanish, "son", "Eva", "Eva"), (english, "son", "Son", nil)] {
+            session.setActiveModule(path: path, kind: .dictionary)
+            try tap(word, in: session)
+            try await settle(session, word)
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), [topic], word)
+            XCTAssertEqual(session.dictionaryResults.first?.wordThere?.word, there, word)
+        }
+    }
+
+    /// The Hebrew counts a psalm's title as a verse, and other Bibles do not.
+    func test_theWordOfTheInterlinear_isLookedForInItsOwnVerse() async throws {
+        let (session, _) = try await reading([("Un título.", evaLoved), ("Mujer <num>G2096</num> en <num>G1722</num> hogar <num>G3614</num>.", "<grk>ζ1</grk> z <num>G2222</num> N <blu>vida</blu>")])
+        session.activeDictionaryPath = try await dictionary("Diccionario de prueba", ["Dios", "Eva"])
+        session.selectVerse(17)
+        try tap("Mujer", in: session)
+        try await settle(session, "Mujer")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), [], "both have as many verses: this is another text")
+        let store = try XCTUnwrap(store)
+        let longer = try bible("Otra de prueba", store, ["Un título.", "Mujer <num>G2096</num> en <num>G1722</num> hogar <num>G3614</num>.", "Amén."])
+        await store.rescan()
+        session.setActiveModule(path: try XCTUnwrap(store.modules.first { $0.filename == longer }?.path), kind: .bible)
+        await session.reloadChapter()
+        session.selectVerse(17)
+        try tap("Mujer", in: session)
+        try await settle(session, "Mujer, a verse on")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Eva"])
+    }
+
+    // MARK: - Whose word it is
+
+    /// It was taken from the page open: with an English Bible there, «justificados» lost its article, and what is typed did too.
+    func test_theLanguageOfAWord_isThatOfItsBible() async throws {
+        let (session, _) = try await reading([("Los justificados y ídolos.", ""), ("Fin.", "")])
+        let store = try XCTUnwrap(store)
+        let english = try bible("Otra de prueba", store, ["The justified kings and forgiveness.", "End."]), spanish = try XCTUnwrap(session.activeBiblePath)
+        let mine = try await dictionary("Diccionario de prueba", ["Justificación", "Oración de fe", "King's", "Fin"])
+        session.activeDictionaryPath = mine
+        let theirs = try XCTUnwrap(store.modules.first { $0.filename == english }?.path)
+        func open(_ bible: String, _ verse: Int = 16) async throws {
+            session.setActiveModule(path: bible, kind: .bible)
+            await session.reloadChapter()
+            session.goTo(verse: verse)
+            try await settle(session, bible)
+        }
+        try tap("justificados", in: session)
+        try await settle(session, "justificados")
+        XCTAssertEqual(session.wordSource, .spanish)
+        for verse in [16, 17, 16] {
+            try await open(theirs, verse)
+            await session.refreshAvailability()
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Justificación"], "\(verse)")
+            XCTAssertEqual(session.dictionaryAvailability, [mine: true], "\(verse)")
+        }
+        // Typed there.
+        session.searchDictionary("justificados")
+        try await settle(session, "typed")
+        XCTAssertEqual(session.wordSource, .typed)
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Justificación"])
+        session.searchDictionary("oracion")
+        try await settle(session, "typed without its accent")
+        await session.refreshAvailability()
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Oración de fe"])
+        XCTAssertEqual(session.dictionaryAvailability, [mine: true])
+        // And an English one stays English.
+        try tap("kings", in: session)
+        try await settle(session, "kings")
+        XCTAssertEqual(session.wordSource, .english)
+        try await open(spanish, 17)
+        XCTAssertEqual(session.wordSource, .english)
+        XCTAssertEqual(StudySession(defaults: try XCTUnwrap(settings)).wordSource, .english, "after a launch")
+        // The cards say so, too: of the Spanish of a number looked up by itself, that it is Spanish.
+        XCTAssertEqual(["kings", "גַּן", "λόγος"].map(session.label), ["PALABRA EN INGLÉS", "PALABRA EN HEBREO", "PALABRA EN GRIEGO"])
+        session.searchLexicon("G25")
+        XCTAssertEqual(session.alone, .number)
+        XCTAssertEqual(["kings", "amar"].map(session.label), ["PALABRA EN INGLÉS", "PALABRA EN ESPAÑOL"])
+        try tap("Fin", in: session)
+        XCTAssertEqual(session.wordSource, .spanish)
+        XCTAssertEqual(session.label(ofWord: "Fin"), "PALABRA EN ESPAÑOL")
+    }
+
+    /// Typed in Léxico without its accent, «si» is the «Sí» of the verse, as long as that has no «si».
+    func test_aSmallWordTypedWithoutItsAccent_isFound() async throws {
+        let yes = "<grk>ν1</grk> n <num>G3483</num> T <blu>Sí</blu> <grk>ε2</grk> e <num>G2096</num> N <blu>Eva</blu>"
+        for (interlinear, code) in [(yes, "G3483"), (yes + " <grk>ε3</grk> e <num>G1487</num> C <blu>si</blu>", "G1487")] {
+            let (session, _) = try await reading([("Eva.", interlinear)])
+            session.searchLexicon("si")
+            try await settle(session, "typed")
+            XCTAssertEqual(session.strongCode, code)
+            // One of the page that comes without its verse, like those of a title, was not typed.
+            let store = try XCTUnwrap(store), maps = store.modules(of: .bible).filter { $0.path == session.activeInterlinearPath }
+            let found = try store.resolveStrongs(bookNumber: 43, chapter: 3, verse: 16, word: "si", wordIndex: nil, interlinearModules: maps)
+            XCTAssertEqual(found.hits.map(\.strong), code == "G1487" ? [code] : [])
+        }
+    }
+
+    /// «Amo» typed after «amó» was paired with its number.
+    func test_aVerbAndItsNoun_areTwoWords() async throws {
+        let (session, lexicons) = try await reading([("Mujer amó.", evaLoved)], lexicons: [(first: ["G25"], last: [])])
+        session.setActiveModule(path: lexicons[0], kind: .lexicon)
+        session.activeDictionaryPath = try await dictionary("Diccionario de prueba", ["Amo", "Amó"])
+        try tap("amó", in: session)
+        try await settle(session, "amó")
+        XCTAssertEqual(session.strongCode, "G25")
+        for (typed, alone) in [("amó", nil), ("amo", .word), ("Amó", nil)] as [(String, StudySession.StudyPart?)] {
+            session.searchDictionary(typed)
+            try await settle(session, typed)
+            XCTAssertEqual(session.alone, alone, typed)
+            XCTAssertEqual(session.dictionaryStudy.number, alone == nil ? "G25" : nil, typed)
+        }
+        // One that begins its sentence («Habló» is no known verb) is the same typed without the capital.
+        let (other, _) = try await reading([("Habló.", "<grk>ε1</grk> e <num>G2980</num> V <blu>Habló</blu>")])
+        try tap("Habló", in: other)
+        try await settle(other, "Habló")
+        XCTAssertEqual(other.strongCode, "G2980")
+        other.searchDictionary("habló")
+        XCTAssertNil(other.alone)
+    }
+
+    /// «Vino» opened wine for "came", and «dan» the tribe of Dan.
+    func test_aVerbWrittenLikeANoun_opensTheVerb() async throws {
+        let greek = "<grk>ε1</grk> e <num>G2096</num> N <blu>Eva</blu> <grk>ἦλθεν2</grk> el <num>G2064</num> V <blu>vino</blu> <grk>μ3</grk> m <num>G3326</num> P <blu>con</blu> <grk>ο4</grk> o <num>G3631</num> N <blu>vino.</blu>"
+        let (session, _) = try await reading([("Eva vino con vino.", greek), ("Mujer <num>G2096</num> llegó <num>G2064</num>.", greek)])
+        let store = try XCTUnwrap(store)
+        let both = try await dictionary("Diccionario de prueba", ["Dios", "Venir", "Vino"]), none = try await dictionary("Otro de prueba", ["Dios", "Vino"])
+        session.activeDictionaryPath = both
+        for (nth, topic, lemma) in [(0, "Venir", "venir"), (1, "Vino", nil), (0, "Venir", "venir")] as [(Int, String, String?)] {
+            try tap("vino", nth, in: session)
+            try await settle(session, topic)
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), [topic])
+            XCTAssertEqual(session.selectedWord, "vino", "it stays what stands there")
+            XCTAssertEqual(session.dictionaryLemma, lemma)
+            await session.refreshAvailability()
+            XCTAssertEqual([both, none].map { session.dictionaryAvailability[$0] }, [true, lemma == nil], topic)
+            let again = StudySession(defaults: try XCTUnwrap(settings))
+            again.store = store
+            await again.restoreStudyQueries()
+            XCTAssertEqual(again.dictionaryResults.map(\.topic), [topic], "after a launch")
+            XCTAssertEqual(again.dictionaryLemma, lemma)
+        }
+        session.setActiveModule(path: none, kind: .dictionary)
+        try await settle(session, "one without it")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), [])
+        XCTAssertEqual(session.dictionaryError?.hasPrefix("Sin entrada para «vino», de «venir»."), true, session.dictionaryError ?? "")
+        // Typed, it is what is written.
+        session.searchDictionary("vino")
+        try await settle(session, "typed")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Vino"])
+        XCTAssertNil(session.dictionaryLemma)
+        // And for the word of another Bible.
+        session.activeDictionaryPath = both
+        session.selectVerse(17)
+        try tap("llegó", in: session)
+        try await settle(session, "llegó")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Venir"])
+        XCTAssertEqual(session.dictionaryResults.first?.wordThere?.sentence, "En el interlineal: «vino», de «venir»")
+        await session.refreshAvailability()
+        XCTAssertEqual([both, none].map { session.dictionaryAvailability[$0] }, [true, false])
+    }
+
+    /// With a number alone its word is only known when Léxico has it: at launch Diccionario stayed empty, under a green dot.
+    func test_theWordOfANumberAlone_isLookedUpAfterALaunch() async throws {
+        let (session, _) = try await reading([("Nada.", "")])
+        let store = try XCTUnwrap(store), settings = try XCTUnwrap(settings)
+        try glosses(store)
+        let mine = try await dictionary("Diccionario de prueba", ["Dios", "Bendición"])
+        session.setActiveModule(path: try XCTUnwrap(store.modules(of: .lexicon).first).path, kind: .lexicon)
+        session.setActiveModule(path: mine, kind: .dictionary)
+        session.clearSelection()
+        session.searchLexicon("H1293")
+        try await settle(session, "H1293")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Bendición"])
+        let again = StudySession(defaults: settings)
+        again.store = store
+        XCTAssertNil(again.selectedWord, "the number is kept, not its word")
+        await again.restoreStudyQueries()
+        await again.refreshAvailability()
+        XCTAssertEqual(again.dictionaryResults.map(\.topic), ["Bendición"])
+        XCTAssertEqual(again.dictionaryAvailability, [mine: true])
+    }
+
+    /// A number brings its own word, whatever is looked up before it, and after a launch too.
+    func test_aNumberAfterAWordTypedOrALaunch_bringsItsOwnWord() async throws {
+        let session = try await evaAtHome()
+        let path = try await dictionary("Diccionario de prueba", ["EVA", "CASA", "Marta"])
+        session.activeDictionaryPath = path
+        session.searchLexicon("G2096")
+        try await settle(session, "G2096")
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["EVA"])
+        session.searchDictionary("Marta")
+        try await settle(session, "Marta")
+        session.searchLexicon("G3614")
+        try await settle(session, "after a word typed")
+        XCTAssertEqual(session.alone, .number)
+        XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Marta"], "that one is the user's")
+        session.clearSelection()
+        session.searchLexicon("G2096")
+        try await settle(session, "G2096 again")
+
+        let again = StudySession(defaults: try XCTUnwrap(settings))
+        again.store = store
+        await again.reloadChapter()
+        await again.restoreStudyQueries()
+        XCTAssertEqual(again.dictionaryResults.map(\.topic), ["EVA"])
+        again.searchLexicon("G3614")
+        try await settle(again, "G3614")
+        XCTAssertNil(again.alone)
+        XCTAssertEqual(again.dictionaryResults.map(\.topic), ["CASA"])
+    }
+
+    /// Another dictionary is chosen, and at once ⓧ, or a number typed there: the article still being read came afterwards.
+    func test_anArticleThatComesLate_doesNotComeBack() async throws {
+        let session = try await evaAtHome()
+        let store = try XCTUnwrap(store), file = try slow("Dictionary", "dcti", store, 9, last: ["EVA", "CASA"])
+        let early = try await dictionary("Diccionario de prueba", ["Eva", "Casa"]), late = try XCTUnwrap(store.modules.first { $0.filename == file }?.path)
+        for wait in [0, 5, 20] {
+            session.setActiveModule(path: early, kind: .dictionary)
+            try tap("Eva", in: session)
+            try await settle(session, "Eva")
+            session.setActiveModule(path: late, kind: .dictionary)
+            if wait > 0 { try await Task.sleep(for: .milliseconds(wait)) }
+            session.clearSelection()
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), [], "ⓧ after \(wait) ms")
+            XCTAssertFalse(session.isLoadingDictionary)
+        }
+    }
+
     /// In a Bible with numbers a word without any carries that of the one before it.
     func test_inABibleWithNumbers_theWordThatHasNone() async throws {
         let found = try await numbers(
@@ -449,6 +1220,27 @@ final class TappedWordNumberTests: XCTestCase {
         again.applyDefaultModules(from: store)
         XCTAssertEqual(again.activeInterlinearPath, StrongResolve.rankedInterlinearModules(store.modules(of: .bible)).first?.path)
         XCTAssertNotEqual((again.activeInterlinearPath as NSString?)?.lastPathComponent, other)
+    }
+
+    /// The «RV1960+» with the grammar has each number a word or two too late, and comes first by its name.
+    func test_theNumbersThatStandTooLate_areTheLastAsked() async throws {
+        // («Detrás» and «allí» are there in Hebrew, without a number.)
+        let raw = "<heb>אַחֲרֵי</heb>1 <span><sup> PF</sup></span> <blu>Detrás</blu> <heb>בַיִת</heb>2 <num>H1004</num>:NCcSMC <blu>casa</blu> "
+            + "<heb>שָׁם</heb>3 <span><sup> AB</sup></span> <blu>allí</blu>"
+        let (session, _) = try await reading([("Detrás de la casa le declaró allí su nación.", raw)])
+        let store = try XCTUnwrap(store)
+        let late = try bible("A Reina Valera 1960 con números Strong", store, [
+            "Detrás <num>H310</num> PF le declaró su <num>H5046</num> VhAMSJ allí <num>H8033</num> AB su nación <num>H5971</num> NCcSMC",
+        ])
+        let right = try bible("B Reina Valera 1960 con números Strong", store, ["Detrás <num>H268</num> le declaró <num>H5046</num> su nación <num>H4138</num>"])
+        await store.rescan()
+        let maps = StrongResolve.rankedInterlinearModules(store.modules(of: .bible)).map(\.filename)
+        XCTAssertLessThan(try XCTUnwrap(maps.firstIndex(of: late)), try XCTUnwrap(maps.firstIndex(of: right)))
+        for (word, code) in [("nación", "H4138"), ("declaró", "H5046"), ("casa", "H1004"), ("Detrás", "H268"), ("allí", "H8033")] {
+            try tap(word, in: session)
+            try await settle(session, word)
+            XCTAssertEqual(session.strongCode, code, word)
+        }
     }
 
     /// «padre» with the number of a man called Abí, in a Bible with numbers and in the interlinear.
@@ -641,6 +1433,26 @@ final class TappedWordNumberTests: XCTestCase {
         XCTAssertEqual(session.lexiconEntry?.topic, "G2364", "emptied to save memory, they are filled again")
     }
 
+    /// Going on to the next verse while a word was looked up, it left it without the articles of its number: before that was
+    /// there, and while its entry was still being read.
+    func test_theVoiceGoingOn_leavesAWordItsNumber() async throws {
+        for isMapped in [false, true] {
+            let (session, lexicons) = try await reading([("Mujer <num>G2096</num> amó <num>G25</num>.", evaLoved), ("Eva.", "")], lexicons: [(first: ["G25"], last: [])])
+            try glosses(try XCTUnwrap(store))
+            session.setActiveModule(path: lexicons[0], kind: .lexicon)
+            session.activeDictionaryPath = try await dictionary("Diccionario de prueba", ["Dios", "Amor"])
+            try await settle(session, "open")
+            try tap("amó", in: session)
+            while isMapped, session.isResolvingStrongs { await Task.yield() }
+            XCTAssertTrue(session.isLoadingLexicon, "\(isMapped)")
+            session.followReading(17)
+            try await settle(session, "amó")
+            XCTAssertEqual(session.verse, 17)
+            XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Amor"], "\(isMapped)")
+            XCTAssertEqual(session.dictionaryResults.first?.relatedStrong, "G25")
+        }
+    }
+
     /// The interlinear sets in grey what the Spanish adds to a word of the original, its arrow to it.
     func test_aGreyWordOfTheInterlinear_isOfTheWordItsArrowPointsAt() {
         let raw = "<grk>→</grk> \(grey("de")) <grk>→</grk> \(grey("tal")) <grk>Οὕτω1</grk> Houtô <num>G3779</num> B <blu>manera</blu> "
@@ -667,6 +1479,23 @@ final class TappedWordNumberTests: XCTestCase {
         XCTAssertEqual(StrongResolve.parseWordStrongTokens(raised), tokens)
         // Numbers from 9000 are a Hebrew prefix's or ending's, and no word's.
         XCTAssertEqual(StrongResolve.parseWordStrongTokens("palabra <num>H9001</num> <num>H1961</num> otra <num>H9014</num>").map(\.strongs), [["H1961"]])
+    }
+
+    /// The other RV1960 has them after the number: «casa» was found in a «CA», and «sucedió» in the «S» of «VAMI3S».
+    func test_theGrammarAfterANumber_isNoWord() {
+        let raw = "• <num>G1096</num> VAMI3S • <num>G1161</num> C Mientras <num>G1722</num> P él <num>G846</num> RP-ASM decía <num>G3588</num>  <num>G3004</num> DDSM VPAN "
+            + "a JAH <num>H3050</num> NPDSMN en <num>H125</num> PB <num>H7146</num> <num>H7147</num> su calva <num>H1</num> NCcSMC, Pu, RBSM3 <num>H2</num> CA, <num>H3</num> Y <num>H4</num> CC"
+        // A number behind nothing but those is in the verse, too, and of no word.
+        XCTAssertEqual(
+            StrongResolve.parseWordStrongTokens(raw).map { "\($0.spanish) \($0.strongs.joined(separator: "+"))" },
+            [" G1096", " G1161", "Mientras G1722", "él G846", "decía G3588+G3004", "JAH H3050", "en H125", " H7146+H7147", "calva H1", " H2", " H3", "Y H4"]
+        )
+        for word in ["sucedió", "casa", "cierto", "pan"] {
+            XCTAssertTrue(StrongResolve.resolveFromTokens(word: word, wordIndex: nil, tokens: StrongResolve.parseWordStrongTokens(raw), interlinearPath: "", interlinearTitle: "").isEmpty, word)
+        }
+        // Capitals in a Bible that writes none are words.
+        XCTAssertEqual(StrongResolve.parseWordStrongTokens("JESÚS<num>G2424</num> NAZARENO,<num>G3480</num> REY<num>G935</num> DE LOS JUDIOS<num>G2453</num> y<num>G2532</num> era<num>G2258</num> el<num>G3588</num> escrito").map(\.spanish),
+                       ["JESÚS", "NAZARENO", "REY", "JUDIOS", "y", "era", "el"])
     }
 
     func test_aSmallWord_isNotTheBeginningOfALongerOne() {

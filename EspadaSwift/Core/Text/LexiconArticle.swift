@@ -78,9 +78,9 @@ struct LexiconArticle: Hashable, Sendable {
     /// `sections: false`: without them, for an entry that is drawn from its pieces (`LongEntry`).
     static func parse(_ rawDefinition: String, rules: SectionTitleRules? = nil, sections: Bool = true) -> LexiconArticle {
         guard !rawDefinition.isEmpty else { return LexiconArticle() }
-        let source = ModuleTextRepair.restoreHolams(in: rawDefinition.count > maxParseChars
+        let source = rawDefinition.count > maxParseChars
             ? String(rawDefinition.prefix(maxParseChars))
-            : rawDefinition)
+            : rawDefinition
 
         var article = LexiconArticle()
         let spans = scanSpans(source)

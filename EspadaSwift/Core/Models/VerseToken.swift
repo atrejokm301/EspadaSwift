@@ -12,7 +12,8 @@ struct VerseToken: Identifiable, Hashable, Sendable {
     let id: String
     let kind: TokenKind
     let text: String
-    /// Linked Strong's codes for this Spanish word (from interlinear markup).
+    /// Linked Strong's codes for this Spanish word (from interlinear markup). For a Strong number: the one
+    /// meant, where it is printed for another.
     var strongCodes: [String]
     /// None stands after the word: it has that of the word before it, which often is not its own
     /// («para» has the first number of «unigénito G3439, para que G2443»).

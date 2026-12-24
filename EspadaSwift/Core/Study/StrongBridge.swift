@@ -83,13 +83,16 @@ enum StrongBridge {
     // MARK: - Lexicon parsing
 
     /// The gloss list: after the last «—» (STRONGes) or, without one, after the last «:»
-    /// (strong-es, Strongspa), up to the sentence end («Comp. G5368» / «Véase» tails dropped).
+    /// (strong-es, Strongspa) that is not one of a reference («2Ti 4:13», at the end of G5315 «comer»),
+    /// up to the sentence end («Comp. G5368» / «Véase» tails dropped).
     /// Single-word items only, lowercased, parentheses removed. Also: whether the list had a
     /// capitalised (proper-name) gloss.
     static func parseGlossTail(_ plain: String) -> (glosses: [String], proper: Bool) {
-        guard let mark = plain.range(of: "—", options: .backwards) ?? plain.range(of: ":", options: .backwards) else {
-            return ([], false)
+        var mark = plain.range(of: "—", options: .backwards) ?? plain.range(of: ":", options: .backwards)
+        while let colon = mark, plain[colon.upperBound...].first?.isNumber == true {
+            mark = plain.range(of: ":", options: .backwards, range: plain.startIndex..<colon.lowerBound)
         }
+        guard let mark else { return ([], false) }
         var tail = String(plain[mark.upperBound...])
         for stop in [". ", "Comp.", "Véase"] {
             if let r = tail.range(of: stop) {
@@ -312,25 +315,6 @@ enum StrongBridge {
         return rest.dropFirst().split(separator: ",", omittingEmptySubsequences: false).allSatisfy { raw in
             let item = raw.trimmingCharacters(in: .whitespaces)
             return !item.isEmpty && item.allSatisfy(\.isLetter) && !small.contains(item)
-        }
-    }
-
-    /// Is `topic` a full match for the tapped `word` (exact, `word, …`/`word (…)` headword, or
-    /// its singular)? Accents count: «AMO» (master) is not a full match for «amó» (he loved),
-    /// so the bridge can bring AMAR. Case does not.
-    static func isFullMatch(topic: String, word: String) -> Bool {
-        let t = topic.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let w = word.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !w.isEmpty else { return false }
-        var forms = [w]
-        // `lemma_candidates_staged` number candidates: -ces → z, -es after a consonant, -s.
-        if w.hasSuffix("ces") { forms.append(String(w.dropLast(3)) + "z") }
-        if w.hasSuffix("es"), let c = w.dropLast(2).last, c.isLetter, !"aeiouáéíóúü".contains(c) {
-            forms.append(String(w.dropLast(2)))
-        }
-        if w.hasSuffix("s") { forms.append(String(w.dropLast())) }
-        return forms.contains { f in
-            f.count >= 2 && (t == f || t.hasPrefix(f + ",") || t.hasPrefix(f + " ("))
         }
     }
 }

@@ -495,11 +495,202 @@ enum SpanishConjugation {
                 for p in irr.pret {
                     push(prefix + p)
                 }
-                for x in irr.extra {
+                // («Diste» is no beginning of «distribución».)
+                for x in irr.extra where !["dar", "ir", "ser"].contains(irr.base) {
                     push(prefix + x)
                 }
             }
         }
         return out
     }
+
+    // MARK: - The verb of a form
+
+    /// The verbs that a word may be a form of, the likelier ones first: «tomar» for «tomó», «pedir» for «pidió», «decir» for «dijo»,
+    /// «hacer» for «hacerlo». It goes by endings that hardly anything but a verb has, and by their accents, and knows no verbs:
+    /// some that it gives are none («saler», for «salió»). So they are for being looked for in a dictionary, and only there.
+    static func infinitives(of word: String) -> [String] {
+        let word = word.precomposedStringWithCanonicalMapping, small = word.lowercased()
+        guard !likeForms.contains(small), small == word || !names.contains(small) else { return [] }
+        var out: [String] = []
+        for form in [small] + withoutPronouns(small) {
+            let known = irregularForms[form].map { [$0] } ?? strong(form)
+            for verb in known.isEmpty ? regular(form) : known where !likeInfinitives.contains(verb) && !out.contains(verb) { out.append(verb) }
+        }
+        // («Oir», as it used to be written.)
+        return out + out.filter { $0.hasSuffix("ír") }.map(fold)
+    }
+
+    /// Of a verb that has another stem for some of its forms: «tuvo», «dijeron», «pondrá», «venga», «vuelto».
+    private static func strong(_ form: String) -> [String] {
+        let bare = fold(form)
+        var out: [String] = []
+        // («Fue» is of two verbs.)
+        for verb in irregulars where verb.base != "ser" && verb.base != "ir" {
+            func add(_ prefix: String?) {
+                if let prefix, prefix.isEmpty || verb.compounds && prefixes.contains(prefix) { out.append(spelled(prefix + verb.base)) }
+            }
+            // («Prodigó» and «vengó» are of no such verb, whose past has no accent.)
+            let isRegular = form.hasSuffix("ó") || form.hasSuffix("é")
+            for stem in isRegular ? [] : verb.pret {
+                for ending in pretStrong {
+                    // («Dijeron», but «tuvieron».)
+                    add(stripSuffix(bare, stem + (stem.hasSuffix("j") && ending.hasPrefix("ie") ? String(ending.dropFirst()) : ending)))
+                }
+            }
+            if let stem = verb.fut { for ending in futures { add(stripSuffix(form, stem + ending)) } }
+            if let stem = verb.s1, !isRegular { for ending in s1End { add(stripSuffix(bare, stem + ending)) } }
+            for other in verb.extra { add(stripSuffix(bare, other)) }
+        }
+        return out
+    }
+
+    /// What one of those begins with, for they have others in them: «ultrajó» is not of a «ultraer», nor «abriendo» of an «abreír», nor
+    /// «escuchará» of an «escuchacer».
+    private static let prefixes = words("""
+        a abs ad ante ben circun com con contra de des descom desenv dev dis e en eng entre env equi ex im in indis inter intro mal man o ob pos pre
+        predis presu pro re recom recon repro res retro rev s se sobre sof son sos su sub subs super sus tra tran trans tras v
+        """)
+
+    /// Of any other, by the ending.
+    private static func regular(_ form: String) -> [String] {
+        for ending in futures {
+            if let verb = stripSuffix(form, ending), isWhole(verb) { return [spelled(verb)] }
+        }
+        if isWhole(form) { return [form] }
+        var out: [String] = []
+        for (ending, kind) in endings {
+            guard let stem = stripSuffix(form, ending), isStem(stem) else { continue }
+            // («Pid-ió» is of «ped-ir», and «mur-ió» of «mor-ir».)
+            let er = [stem + "er", spelled(stem + "ir")], raised = lowered(stem).map { $0 + "ir" }
+            switch kind {
+            case .ar: out.append(stem + "ar")
+            case .arBeforeE: out.append((beforeE.first { stem.hasSuffix($0.0) }.map { stem.dropLast($0.0.count) + $0.1 } ?? stem) + "ar")
+            case .er: out += er
+            case .onlyEr: out.append(er[0])
+            case .onlyIr: out.append(er[1])
+            case .ier: out += er + raised
+            case .iar: out += er + raised + [stem + "iar"]
+            case .yar: out += er + [stem + "yar"]
+            case .soft: if stem.hasSuffix("ñ") || stem.hasSuffix("ll") { out += er + raised }
+            case .cer: out += [stem + "cer", stem + "cir"]
+            case .uir: if stem.hasSuffix("u") { out.append(stem + "ir") }
+            }
+        }
+        return out
+    }
+
+    /// The verbs that an ending may be of: in -ar; the same where a c, g or z is written otherwise before an e; in -er or -ir, or in one of
+    /// them; those that change their vowel, too; also in -iar; also in -yar; those in -ñir and -llir, which lose an i («ciñó», «bullendo»);
+    /// in -cer or -cir; and in -uir.
+    private enum Kind { case ar, arBeforeE, er, onlyEr, onlyIr, ier, iar, yar, soft, cer, uir }
+
+    private static let endings: [(String, Kind)] = [
+        (Kind.ar, """
+            ó aba abas ábamos abais aban ando aron aste asteis ado ada ados adas ad ara aras áramos arais aran ase ases ásemos aseis asen \
+            are ares áremos areis aren
+            """),
+        (.arBeforeE, "é"),
+        (.er, """
+            í ía ías íamos íais ían iste isteis íste ísteis ido ida idos idas ído ída ídos ídas \
+            yeron yendo yera yeras yéramos yerais yeran yese yeses yésemos yeseis yesen yere yeres yéremos yereis yeren
+            """),
+        (.onlyEr, "ed"), (.onlyIr, "id íd"),
+        (.ier, "ieron iendo iera ieras iéramos ierais ieran iese ieses iésemos ieseis iesen iere ieres iéremos iereis ieren"),
+        (.iar, "ió"), (.yar, "yó"),
+        (.soft, "ó eron endo era eras éramos erais eran ese eses ésemos eseis esen ere eres éremos ereis eren"),
+        (.cer, "zco zca zcas zcamos zcáis zcan"),
+        (.uir, "yo ya yas yamos yáis yan ye yes yen"),
+    ].flatMap { kind, list in list.split(separator: " ").map { (String($0), kind) } }
+
+    /// «Busqué» is of «buscar», «llegué» of «llegar», «averigüé» of «averiguar», «alcé» of «alzar».
+    private static let beforeE = [("qu", "c"), ("gu", "g"), ("gü", "gu"), ("c", "z")]
+
+    /// After an infinitive, or what a verb has for it: «tomar-á», «tendr-ía». Without the accents they end other words: «cabras».
+    private static let futures = ["é", "ás", "á", "emos", "éis", "án", "ía", "ías", "íamos", "íais", "ían"]
+
+    /// Enough for a verb, with no accent: «tom», «hu», «o», but not «m» («mar»), «cr» or «lámp».
+    private static func isStem(_ stem: String) -> Bool {
+        (stem.count > 1 || stem == "o") && stem.contains(where: "aeiou".contains) && !stem.contains(where: "áéíóú".contains)
+    }
+
+    private static func isWhole(_ word: String) -> Bool {
+        ["dar", "ser", "ver", "ir"].contains(word) || ["ar", "er", "ir", "ír"].contains(where: word.hasSuffix) && isStem(String(word.dropLast(2)))
+    }
+
+    /// «Oír», «reír» and «embaír» have an accent, which «oiré» has not.
+    private static func spelled(_ verb: String) -> String {
+        ["air", "eir", "oir"].contains(where: verb.hasSuffix) ? verb.dropLast(2) + "ír" : verb
+    }
+
+    /// What a verb in -ir has before that, from the stem with i or u of some of its forms: «ped» from «pid», «mor» from «mur», «segu» from «sigu».
+    private static func lowered(_ stem: String) -> [String] {
+        let letters = Array(stem), isSilent = stem.hasSuffix("gu") || stem.hasSuffix("qu")
+        guard let i = letters.dropLast(isSilent ? 1 : 0).lastIndex(where: "aeiou".contains), letters[i] == "i" || letters[i] == "u" else { return [] }
+        return [String(letters[..<i]) + (letters[i] == "i" ? "e" : "o") + String(letters[(i + 1)...])]
+    }
+
+    /// A form without the pronouns after it: «diciendo» from «diciéndoles», «dar» from «dárselo», «tomad» from «tomadlo», «acordad» from
+    /// «acordaos», and from old Bibles «respondió» from «respondióle» and «dijo» from «díjole».
+    private static func withoutPronouns(_ form: String) -> [String] {
+        var out: [String] = []
+        func take(_ rest: String, _ pronoun: String, isSecond: Bool) {
+            let bare = fold(rest)
+            if isWhole(bare), rest == bare || isSecond || rest.hasSuffix("ír") { out.append(spelled(bare)) }
+            if rest.hasSuffix("ándo") || rest.hasSuffix("éndo") || rest != bare && !strong(bare).isEmpty { out.append(bare) }
+            if rest.hasSuffix("ó") || pronoun != "os" && ["ad", "ed", "id", "íd"].contains(where: rest.hasSuffix) { out.append(rest) }
+            if pronoun == "os", ["a", "e", "í"].contains(where: rest.hasSuffix) { out.append(bare + "d") }
+        }
+        for pronoun in ["me", "te", "se", "nos", "os", "lo", "la", "le", "los", "las", "les"] {
+            guard let rest = stripSuffix(form, pronoun) else { continue }
+            take(rest, pronoun, isSecond: false)
+            for first in ["me", "te", "se", "nos", "os"] { stripSuffix(rest, first).map { take($0, first, isSecond: true) } }
+        }
+        return out
+    }
+
+    /// Forms that go by none of these rules.
+    private static let irregularForms: [String: String] = Dictionary("""
+        dar da daba dabas dábamos dabais daban dad dado dada dados dadas dando dé dame danos dale dales dadme dadnos dadle dadles diésemos dieses diesen
+        decir dice dices dicen decís dime dinos dile diles
+        estar está estás están estáis estamos esté estés estén
+        hacer hace haces hacen hacemos hacéis
+        ir voy vas va vamos vais van iba ibas íbamos ibais iban vaya vayas vayamos vayáis vayan yendo id ido idos vete
+        morir muere mueres mueren muera mueran
+        poder puede puedes pueden puedo pueda puedas puedan pudiendo
+        querer quiere quieres quieren quiero quiera quieras quieran
+        saber sabe sabes saben sabemos sabéis
+        ser sido siendo sería serías seríamos seríais serían
+        soltar suelta sueltas sueltan suelto sueltos suelte sueltes suelten
+        tener tiene tienes tienen
+        vengar véngame véngate
+        venir viene vienes vienen
+        ver vemos veis viésemos vieses viesen
+        volver vuelve vuelves vuelven vuelvo vuelva vuelvas vuelvan
+        """.split(separator: "\n").flatMap { line in
+            let words = line.split(separator: " ").map(String.init)
+            return words.dropFirst().map { ($0, words[0]) }
+        }, uniquingKeysWith: { first, _ in first })
+
+    /// Nouns that only look like a form: hills, cattle, barley, a couple of rivers.
+    private static let likeForms = words("""
+        asiste avenida avenidas azada azadas calzada calzadas cebada cebadas celada celadas collado collados correos costado costados criada criadas
+        criado criados desdicha desdichas dicha dichas ensenada ensenadas ganada ganadas ganado ganados granada granadas granado granados haz majada
+        majadas manada manadas piara piaras ría rías río sal soldado soldados tejado tejados traje vacada vacadas vino
+        """)
+
+    /// And names.
+    private static let names = words("""
+        adida ajad ajará amarías arad asiría atad atara avén azara azaría azarías baldad batané bedad betía ebed hagaba hagán halad hered irías jaazías jezía lamed
+        lucías manases matías meara meará molid moraste moré musí nabad nearías rodé roí sajé salé salomé saré sedad sedada seerá semería sobad talé taré uní
+        """)
+
+    /// And headings that only look like an infinitive.
+    private static let likeInfinitives = words("""
+        adar agar aher alar altar aner aser ater beer beter collar debir dinar dispar eber edar elijar emir ensenar entrevar equer ester eter exir fer fuer fuir gazer
+        gerar geter hadar hagar impar inter invar jaar jaazer jazer jeser jezer lampar ludir malvar manir maquir mehir mejer menar millar mispar moer musir nabar ner
+        postrer primer quir recomer rever safir saliar salmer salomar sefar sefer seir semer sisar solver sumer tarar tercer
+        """)
+
+    private static func words(_ list: String) -> Set<String> { Set(list.split(whereSeparator: \.isWhitespace).map(String.init)) }
 }

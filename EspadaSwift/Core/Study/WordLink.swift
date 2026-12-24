@@ -18,6 +18,10 @@ struct WordLink: Codable, Equatable, Hashable, Sendable {
         case together
         /// Nothing installed says what it is. The entry is that of `host`.
         case unnumbered
+        /// Its Bible has no numbers, and as a whole gives the word this one (`WordNumbers`).
+        case deduced
+        /// The number tapped beside it is printed for this one (`StrongSlips`).
+        case misprinted
     }
 
     enum Language: String, Codable, Sendable {
@@ -34,6 +38,11 @@ struct WordLink: Codable, Equatable, Hashable, Sendable {
     /// All that the verse says for the entry's Hebrew, with `word`: «la tarde», «no puede ser apagado».
     /// (Only `host`, where words between them are of other entries.)
     var phrase: String?
+    /// Of a number that was deduced: the Bible it was deduced from, and in about how many places of it
+    /// the word stands for that number.
+    var bible: String?, places: Int?
+    /// The number that stands in the text, where it is another word's.
+    var printed: String?
 
     /// «la» no está en el hebreo: acompaña a «tarde».
     var sentence: String {
@@ -47,6 +56,9 @@ struct WordLink: Codable, Equatable, Hashable, Sendable {
         case (.together, let host?): "En \(language.name), «\(word)» y «\(host)» forman una sola expresión."
         case (.unnumbered, let host?): "«\(word)» no tiene número propio: acompaña a «\(host)»."
         case (.unnumbered, nil): Self.notFound(word)
+        case (.misprinted, _): "El número impreso aquí, \(printed ?? ""), es de otra palabra."
+        case (.deduced, _):
+            "Número deducido: \(bible.map { "la \($0)" } ?? "esta Biblia") usa «\(word)» para esta palabra \(language == .greek ? "griega" : "hebrea") en unos \(places ?? 0) lugares."
         }
     }
 

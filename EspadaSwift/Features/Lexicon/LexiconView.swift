@@ -292,9 +292,11 @@ struct LexiconView: View {
         if let browsed = browser.browsed {
             TopicBrowsedList(backTitle: backTitle, browsed: browsed, onBack: { browser.close() }) { entry in
                 browsedEntryCard(entry)
+                    .environment(\.entryStrong, TaggedTwin.normalize(entry.topic))
             }
         } else {
             content
+                .environment(\.entryStrong, session.lexiconEntry.flatMap { TaggedTwin.normalize($0.topic) })
         }
     }
 
@@ -316,7 +318,7 @@ struct LexiconView: View {
     /// «Volver a «amó» · G25»: back to the entry of the tap (or of the typed code).
     private var backTitle: String {
         let code = session.lexiconStrongForSearchBar
-        if let w = session.wordLink?.phrase ?? session.selectedWord, !w.isEmpty, StrongResolve.isPlausibleSpanishGloss(w) {
+        if let w = session.wordLink?.phrase ?? session.wordOfNumber, !w.isEmpty, StrongResolve.isPlausibleSpanishGloss(w) {
             return code.map { "Volver a «\(w)» · \($0)" } ?? "Volver a «\(w)»"
         }
         if let code {
@@ -497,8 +499,8 @@ struct LexiconView: View {
         let link = session.wordLink
         let spanish = link?.phrase
             ?? ctx.spanishWord
-            ?? session.selectedWord
-            ?? session.strongHits.first(where: { StrongResolve.isPlausibleSpanishGloss($0.spanish) })?.spanish
+            ?? [session.wordOfNumber, session.strongHits.first(where: { StrongResolve.isPlausibleSpanishGloss($0.spanish) })?.spanish]
+                .compactMap { $0 }.first { !ScriptText.isPrimarilyHebrewOrGreek($0) }
         let strong = ctx.strongCode
             ?? session.strongCode
             ?? (StrongNormalizer.looksLikeStrong(topic) ? StrongNormalizer.normalize(topic) : nil)
@@ -627,9 +629,9 @@ struct LexiconView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                // RIGHT: Spanish (no « » wrappers)
+                // RIGHT: Spanish, or the English of its Bible (no « » wrappers)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("PALABRA EN ESPAÑOL")
+                    Text(session.label(ofWord: spanish))
                         .font(.caption2.weight(.bold))
                         .foregroundStyle(themes.theme.secondaryText)
                         .lineLimit(1)

@@ -203,6 +203,27 @@ final class StudyTabsLayoutTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(chevron - card), 4, "«Volver» starts at x \(chevron), the card at x \(card)")
     }
 
+    /// The index stands at the article that opened: at «huerto» for "garden", which would go before «Gareb».
+    func test_dictionary_theIndexStandsAtTheWordOfTheInterlinear() throws {
+        let room = Self.rooms[0]
+        let hosted = try hostDictionary(room: room, theme: .mutedLila, there: "tema 077")
+        defer { close(hosted.window) }
+        spin(seconds: 4) { self.element(labelled: "Tema 077", in: hosted.window) != nil }
+        let row = try XCTUnwrap(element(labelled: "Tema 077", in: hosted.window), "its row is not in view")
+        XCTAssertTrue(row.accessibilityTraits.contains(.selected))
+        XCTAssertNil(element(where: { $0.hasPrefix("Aquí iría") }, in: hosted.window))
+    }
+
+    /// In Vine, whose articles are under the numbers, at the number.
+    func test_dictionary_theIndexStandsAtTheNumberThatOpened() throws {
+        let hosted = try hostDictionary(room: Self.rooms[0], theme: .mutedLila, number: "G77")
+        defer { close(hosted.window) }
+        func row() -> NSObject? { elements(labelled: "G77", in: hosted.window).first { $0.accessibilityTraits.contains(.selected) } }
+        spin(seconds: 4) { row() != nil }
+        XCTAssertNotNil(row(), "its row is not in view, or not marked")
+        XCTAssertNil(element(where: { $0.hasPrefix("Aquí iría") }, in: hosted.window))
+    }
+
     /// Kevin's second picture: the title bar gone (the app hides it while reading), and the
     /// article showing above the header, under the status bar, as well as through it.
     func test_dictionary_withoutItsTitleBar_theHeaderStillHidesTheArticle() throws {
@@ -691,10 +712,8 @@ final class StudyTabsLayoutTests: XCTestCase {
         }
     }
 
-    func test_lexiconVerses_openUnderTheirButton_whereThereIsRoom() throws {
-        // On the inner display they came up from the foot of the screen, far from what opens them.
-        // An invented interlinear, so that the index of numbers has something to say. The index
-        // the app keeps is put back afterwards.
+    /// The index of numbers that the app keeps is put back afterwards.
+    private func keepingTheIndex(_ body: () throws -> Void) throws {
         let index = StrongIndex.defaultURL()
         let files = ["", "-wal", "-shm"].map { URL(fileURLWithPath: index.path + $0) }
         let aside = tempDir.appendingPathComponent("index", isDirectory: true)
@@ -708,52 +727,243 @@ final class StudyTabsLayoutTests: XCTestCase {
                 try? FileManager.default.moveItem(at: aside.appendingPathComponent(file.lastPathComponent), to: file)
             }
         }
-        for room in Self.rooms where ["full", "phone"].contains(room.name) {
-            let store = ModuleStore()
-            let module = store.modulesDirectory.appendingPathComponent("Prueba interlineal \(UUID().uuidString).bbli")
-            defer { try? FileManager.default.removeItem(at: module) }
-            try DatabaseQueue(path: module.path).write { db in
-                try db.execute(sql: "CREATE TABLE Details (Title TEXT, Abbreviation TEXT, Version INT, Strong INT)")
-                try db.execute(sql: "INSERT INTO Details VALUES ('Interlineal de prueba', 'PRB+', 1, 1)")
-                try db.execute(sql: "CREATE TABLE Bible (Book INT, Chapter INT, Verse INT, Scripture TEXT)")
-                for verse in 1...12 {
-                    try db.execute(sql: "INSERT INTO Bible VALUES (1, 1, ?, '<num>H430</num> <blu>prueba</blu>')", arguments: [verse])
+        try body()
+    }
+
+    /// An invented interlinear of one chapter in the library, so that the index of numbers has something to say.
+    private func withInterlinear(_ verses: [String], _ body: (ModuleStore) throws -> Void) throws {
+        let store = ModuleStore()
+        let module = store.modulesDirectory.appendingPathComponent("Prueba interlineal \(UUID().uuidString).bbli")
+        defer { try? FileManager.default.removeItem(at: module) }
+        try DatabaseQueue(path: module.path).write { db in
+            try db.execute(sql: "CREATE TABLE Details (Title TEXT, Abbreviation TEXT, Version INT, Strong INT)")
+            try db.execute(sql: "INSERT INTO Details VALUES ('Interlineal de prueba', 'PRB+', 1, 1)")
+            try db.execute(sql: "CREATE TABLE Bible (Book INT, Chapter INT, Verse INT, Scripture TEXT)")
+            for (i, verse) in verses.enumerated() {
+                try db.execute(sql: "INSERT INTO Bible VALUES (1, 1, ?, ?)", arguments: [i + 1, verse])
+            }
+        }
+        var found = false
+        Task {
+            await store.rescan()
+            found = true
+        }
+        spin(seconds: 10) { found }
+        try body(store)
+    }
+
+    func test_lexiconVerses_openUnderTheirButton_whereThereIsRoom() throws {
+        // On the inner display they came up from the foot of the screen, far from what opens them.
+        try keepingTheIndex {
+            for room in Self.rooms where ["full", "phone"].contains(room.name) {
+                try withInterlinear(Array(repeating: "<num>H430</num> <blu>prueba</blu>", count: 12)) { store in
+                    try checkTheVersesPanel(in: room, store: store)
                 }
             }
-            var found = false
-            Task {
-                await store.rescan()
-                found = true
-            }
-            spin(seconds: 10) { found }
-            let session = StudySession()
-            session.store = store
-            session.selectedWord = "prueba"
-            session.strongCode = "H430"
-            let hosted = try host(LexiconView(), room: room, theme: .mutedLila, session: session, store: store)
-            defer { close(hosted.window) }
-            session.lexiconEntry = DictEntry(topic: "H430", plain: Self.placeholder(words: 40, seed: 3), html: "")
-            // (So small an index is ready within one frame, too fast for the screen to be told of
-            // each step; a real one takes seconds.)
-            spin(seconds: 8) { if case .ready = store.strongIndexState { true } else { false } }
-            session.reloadConcordance(from: store)
-            spin(seconds: 8) { element(labelled: "Aparece en 12 versículos", in: hosted.window) != nil }
-            spin(seconds: 0.6)
-            try saveSnapshot(hosted.window, named: "lexicon-verses-\(room.name)-before")
-            let button = try XCTUnwrap(element(labelled: "Aparece en 12 versículos", in: hosted.window), "\(room.name): \(store.strongIndexState), \(session.concordanceTotal)")
-            let place = frame(of: button, in: hosted.window)
-            XCTAssertTrue(button.accessibilityActivate())
-            spin(seconds: 4) { hosted.window.rootViewController?.presentedViewController != nil }
-            spin(seconds: 0.8)
-            try saveSnapshot(hosted.window, named: "lexicon-verses-\(room.name)")
-            let panel = try XCTUnwrap(hosted.window.rootViewController?.presentedViewController, room.name)
-            let beside = room.sizeClass == .regular
-            XCTAssertEqual(panel.modalPresentationStyle == .popover, beside, "\(room.name): beside its button where there is room, a sheet elsewhere")
-            guard beside else { continue }
-            let anchor = try XCTUnwrap(panel.popoverPresentationController)
-            let points = try XCTUnwrap(anchor.sourceView).convert(anchor.sourceRect, to: hosted.window)
-            XCTAssertTrue(points.insetBy(dx: -8, dy: -8).contains(CGPoint(x: place.midX, y: place.midY)), "\(room.name): at its button, \(points) and \(place)")
         }
+    }
+
+    private func checkTheVersesPanel(in room: Room, store: ModuleStore) throws {
+        let session = StudySession()
+        session.store = store
+        session.selectedWord = "prueba"
+        session.strongCode = "H430"
+        let hosted = try host(LexiconView(), room: room, theme: .mutedLila, session: session, store: store)
+        defer { close(hosted.window) }
+        session.lexiconEntry = DictEntry(topic: "H430", plain: Self.placeholder(words: 40, seed: 3), html: "")
+        // (So small an index is ready within one frame, too fast for the screen to be told of
+        // each step; a real one takes seconds.)
+        spin(seconds: 8) { if case .ready = store.strongIndexState { true } else { false } }
+        session.reloadConcordance(from: store)
+        spin(seconds: 8) { element(labelled: "Aparece en 12 versículos", in: hosted.window) != nil }
+        spin(seconds: 0.6)
+        try saveSnapshot(hosted.window, named: "lexicon-verses-\(room.name)-before")
+        let button = try XCTUnwrap(element(labelled: "Aparece en 12 versículos", in: hosted.window), "\(room.name): \(store.strongIndexState), \(session.concordanceTotal)")
+        let place = frame(of: button, in: hosted.window)
+        XCTAssertTrue(button.accessibilityActivate())
+        spin(seconds: 4) { hosted.window.rootViewController?.presentedViewController != nil }
+        spin(seconds: 0.8)
+        try saveSnapshot(hosted.window, named: "lexicon-verses-\(room.name)")
+        let panel = try XCTUnwrap(hosted.window.rootViewController?.presentedViewController, room.name)
+        let beside = room.sizeClass == .regular
+        XCTAssertEqual(panel.modalPresentationStyle == .popover, beside, "\(room.name): beside its button where there is room, a sheet elsewhere")
+        guard beside else { return }
+        let anchor = try XCTUnwrap(panel.popoverPresentationController)
+        let points = try XCTUnwrap(anchor.sourceView).convert(anchor.sourceRect, to: hosted.window)
+        XCTAssertTrue(points.insetBy(dx: -8, dy: -8).contains(CGPoint(x: place.midX, y: place.midY)), "\(room.name): at its button, \(points) and \(place)")
+    }
+
+    func test_aWordInsideAnEntry_opensTheNumberItHasThere() throws {
+        // «רָעָה» is most often «mal», H7451, and opened that everywhere. In the entry of H7462 it is «apacentar»:
+        // after a tap in the text, from the index, in a dictionary with numbers, and in the panel over the text. And
+        // with a number behind it, that one.
+        let bad = "<heb>רָעָה</heb>1 <num>H7451</num>:NCcSFN <blu>mal</blu>", feed = "<heb>רָעָה</heb>1 <num>H7462</num>:VqAsSM3 <blu>apacentó</blu>"
+        let words = Array(repeating: "רָעָה", count: 120).joined(separator: ", ")
+        let modules = ["Lexicon", "Dictionary"].map { ($0, tempDir.appendingPathComponent("prueba.\($0)").path) }
+        for (table, path) in modules {
+            try DatabaseQueue(path: path).write { db in
+                try db.execute(sql: "CREATE TABLE \(table) (Topic TEXT, Definition TEXT)")
+                try db.execute(sql: "INSERT INTO \(table) VALUES ('H7462', ?), ('H7489', ?)", arguments: [words, words])
+            }
+        }
+        let tabs = [("lexicon", AnyView(LexiconView())), ("dictionary", AnyView(DictionaryView()))]
+        let full = try XCTUnwrap(Self.rooms.first { $0.name == "full" }), phone = try XCTUnwrap(Self.rooms.first { $0.name == "phone" })
+        try keepingTheIndex {
+            try withInterlinear([bad, bad, feed]) { store in
+                store.ensureStrongIndex(interlinearPath: store.modules(of: .bible).first { $0.displayName.contains("prueba") || $0.filename.contains("Prueba") }?.path)
+                spin(seconds: 8) { if case .ready = store.strongIndexState { true } else { false } }
+                XCTAssertEqual(store.strong(forOriginalForm: "רָעָה", printed: nil, entry: nil), "H7451")
+
+                for (name, tab) in tabs {
+                    @MainActor func opened(_ topic: String, _ text: String) throws -> StudyPeek? {
+                        let session = StudySession()
+                        session.store = store
+                        let hosted = try host(tab, room: phone, theme: .mutedLila, session: session, store: store)
+                        defer { close(hosted.window) }
+                        let entry = DictEntry(topic: topic, plain: text, html: "")
+                        session.lexiconEntry = entry
+                        session.dictionaryResults = [entry]
+                        try touchAWord(in: hosted.window) { session.activePeek != nil }
+                        return session.activePeek
+                    }
+                    XCTAssertEqual(try opened("H7462", words), .strong("H7462"), "\(name): in its entry")
+                    XCTAssertEqual(try opened("H7489", words), .strong("H7451"), "\(name): in one whose number it never has")
+                    XCTAssertEqual(try opened("H7489", words.replacingOccurrences(of: ",", with: " H7462,")), .strong("H7462"), "\(name): with its number")
+
+                    // From the index beside it.
+                    let session = StudySession()
+                    session.store = store
+                    session.activeLexiconPath = modules[0].1
+                    session.activeDictionaryPath = modules[1].1
+                    let hosted = try host(tab, room: full, theme: .mutedLila, session: session, store: store)
+                    defer { close(hosted.window) }
+                    spin(seconds: 6) { element(where: { $0.hasPrefix("H7462") }, in: hosted.window) != nil }
+                    XCTAssertTrue(try XCTUnwrap(element(where: { $0.hasPrefix("H7462") }, in: hosted.window), name).accessibilityActivate())
+                    try touchAWord(in: hosted.window) { session.activePeek != nil }
+                    XCTAssertEqual(session.activePeek, .strong("H7462"), "\(name): opened from the index")
+                }
+
+                // In the panel.
+                var link: StudyLink?
+                let session = StudySession()
+                session.store = store
+                session.activeLexiconPath = modules[0].1
+                let panel = NavigationStack { StudyPeekView(peek: .strong("H7462"), onLink: { link = $0 }, onLeave: {}) }
+                let over = try host(panel, room: phone, theme: .mutedLila, session: session, store: store)
+                defer { close(over.window) }
+                try touchAWord(in: over.window) { link != nil }
+                XCTAssertEqual(link, .strong("H7462"), "in the panel")
+            }
+        }
+    }
+
+    func test_thePlaceInAnArticle_isKept_whileTheReaderGoesToAVerse() throws {
+        // Each verse gone to read both articles again, one opened from the article itself as well, and after the
+        // spinner they began at the top. So did Diccionario's when one of its numbers was opened in Léxico.
+        let modules = [("Lexicon", ["H7451", "H7462"]), ("Dictionary", ["Prueba", "Otra"])].map { table, topics in
+            (table: table, topics: topics, path: tempDir.appendingPathComponent("lugar.\(table)").path)
+        }
+        for module in modules {
+            try DatabaseQueue(path: module.path).write { db in
+                try db.execute(sql: "CREATE TABLE \(module.table) (Topic TEXT, Definition TEXT)")
+                for (i, topic) in module.topics.enumerated() {
+                    try db.execute(sql: "INSERT INTO \(module.table) VALUES (?, ?)", arguments: [topic, "<p>\(Self.placeholder(words: 900, seed: i))</p>"])
+                }
+            }
+        }
+        let phone = try XCTUnwrap(Self.rooms.first { $0.name == "phone" })
+        try withInterlinear(["<num>H430</num> <blu>uno</blu>", "<num>H430</num> <blu>dos</blu>"]) { store in
+            for (name, tab) in [("dictionary", AnyView(DictionaryView())), ("lexicon", AnyView(LexiconView()))] {
+                let suite = "StudyTabsLayoutTests \(UUID().uuidString)"
+                defer { UserDefaults().removePersistentDomain(forName: suite) }
+                let session = StudySession(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+                session.store = store
+                session.activeBiblePath = store.modules(of: .bible).first { $0.filename.hasPrefix("Prueba interlineal") }?.path
+                (session.activeLexiconPath, session.activeDictionaryPath) = (modules[0].path, modules[1].path)
+                @MainActor func settle() {
+                    spin(seconds: 0.3)
+                    spin(seconds: 8) { !session.isLoadingDictionary && !session.isLoadingLexicon && !session.isResolvingStrongs }
+                    spin(seconds: 0.5)
+                }
+                session.goTo(book: 1, chapter: 1, verse: 1)
+                session.searchDictionary("Prueba")
+                settle()
+                session.searchLexicon("H7462")
+                settle()
+                XCTAssertEqual(session.dictionaryResults.map(\.topic), ["Prueba"], name)
+                XCTAssertEqual(session.lexiconEntry?.topic, "H7462", name)
+
+                let hosted = try host(tab, room: phone, theme: .mutedLila, session: session, store: store)
+                defer { close(hosted.window) }
+                func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                func article() -> UIScrollView? { all(hosted.window).compactMap { $0 as? UIScrollView }.max { $0.contentSize.height < $1.contentSize.height } }
+                spin(seconds: 6) { (article()?.contentSize.height ?? 0) > 2_000 }
+                let shown = try XCTUnwrap(article(), name)
+                scroll(shown, by: 700)
+                let place = shown.contentOffset.y
+                XCTAssertGreaterThan(place, 400, "\(name): scrolled")
+
+                session.goTo(verse: 2)
+                settle()
+                XCTAssertEqual(session.verse, 2)
+                XCTAssertTrue(article() === shown, "\(name): the same article")
+                XCTAssertEqual(article()?.contentOffset.y ?? 0, place, accuracy: 1, "\(name): after another verse")
+                session.searchLexicon("H7451")
+                settle()
+                if name == "dictionary" {
+                    XCTAssertEqual(article()?.contentOffset.y ?? 0, place, accuracy: 1, "a number opened in Léxico")
+                    session.searchDictionary("Otra")
+                    settle()
+                }
+                XCTAssertLessThan(article()?.contentOffset.y ?? 0, 50, "\(name): another one from its beginning")
+            }
+        }
+    }
+
+    func test_thePanelOfANumber_hasItsWordBesideIt() throws {
+        // It said the number twice, and the word only in the definition: below what half the screen shows.
+        let path = tempDir.appendingPathComponent("palabra.lexi").path
+        try DatabaseQueue(path: path).write { db in
+            try db.execute(sql: "CREATE TABLE Lexicon (Topic TEXT, Definition TEXT)")
+            let entry = #"<p><span style="color:#800080;">רָעָה</span></p><p><span style="color:#000080;font-weight:bold;">ra&aacute;</span></p><p>una palabra de prueba</p>"#
+            try db.execute(sql: "INSERT INTO Lexicon VALUES ('H07462', ?), ('H7463', '<p>otra palabra de prueba</p>')", arguments: [entry])
+        }
+        let phone = try XCTUnwrap(Self.rooms.first { $0.name == "phone" })
+        let store = ModuleStore(), session = StudySession()
+        session.store = store
+        session.activeLexiconPath = path
+        for (code, text) in [("H7462", "una palabra de prueba"), ("H7463", "otra palabra de prueba")] {
+            let panel = NavigationStack { StudyPeekView(peek: .strong(code), onLink: { _ in }, onLeave: {}) }
+            let hosted = try host(panel, room: phone, theme: .mutedLila, session: session, store: store)
+            defer { close(hosted.window) }
+            spin(seconds: 6) { element(where: { $0.contains(text) }, in: hosted.window) != nil }
+            try saveSnapshot(hosted.window, named: "panel-\(code)")
+            let numbers = elements(labelled: code, in: hosted.window)
+            XCTAssertEqual(numbers.count, 1, "\(code): once")
+            guard code == "H7462" else { continue }
+            let number = frame(of: try XCTUnwrap(numbers.first), in: hosted.window)
+            let word = frame(of: try XCTUnwrap(element(labelled: "רָעָה", in: hosted.window), "its word"), in: hosted.window)
+            XCTAssertGreaterThan(word.minX, number.maxX)
+            XCTAssertEqual(word.midY, number.midY, accuracy: 14)
+            XCTAssertNotNil(element(labelled: "Pronunciación: raá", in: hosted.window))
+        }
+    }
+
+    /// A finger on the words of an entry that is nothing but Hebrew words, until one opens something.
+    private func touchAWord(in window: UIWindow, until done: () -> Bool) throws {
+        @MainActor func text() -> NSObject? { element(where: { $0.count > 200 && $0.hasPrefix("רָעָה") }, in: window) }
+        spin(seconds: 6) { text() != nil }
+        spin(seconds: 0.6)
+        let place = frame(of: try XCTUnwrap(text(), "the entry is on the screen"), in: window)
+        // (Touches land on the simulator's own screen only, as wide as the folded Duo.)
+        window.frame.origin.x = min(0, window.screen.bounds.width - place.maxX - 8)
+        window.makeKeyAndVisible()
+        guard let finger = SyntheticFinger(window: window) else { throw XCTSkip("no touch synthesis on this system") }
+        for step in 0..<12 where !done() {
+            finger.tap(at: CGPoint(x: place.maxX - 40 - CGFloat(step % 4) * 27, y: place.minY + 12 + CGFloat(step / 4) * 30))
+            spin(seconds: 0.8, until: done)
+        }
+        XCTAssertTrue(done(), "no word opened anything, at \(place)")
     }
 
     // MARK: Entries too long for one row
@@ -895,18 +1105,21 @@ final class StudyTabsLayoutTests: XCTestCase {
 
     private static let dictionaryTopics = ["Lugar de prueba", "Segundo lugar", "Tercer lugar"]
 
-    private func hostDictionary(room: Room, theme: AppTheme) throws -> Hosted {
-        let module = try makeDictionary()
+    private func hostDictionary(room: Room, theme: AppTheme, there: String? = nil, number: String? = nil) throws -> Hosted {
+        let module = try makeDictionary(topic: number == nil ? "Tema %03d" : "G%d")
         let store = ModuleStore()
         let session = StudySession()
         session.store = store
         session.selectedWord = "prueba"
         session.activeDictionaryPath = module
         session.dictionaryResults = Self.dictionaryTopics.enumerated().map { index, topic in
-            DictEntry(topic: topic, plain: Self.placeholder(words: 170, seed: index), html: "")
+            // (In capitals, not to be taken for the row of the index.)
+            var entry = DictEntry(topic: index == 0 ? number ?? there?.uppercased() ?? topic : topic, plain: Self.placeholder(words: 170, seed: index), html: "")
+            entry.wordThere = there.map { InterlinearWord(word: $0, isReinaValera: true) }
+            return entry
         }
         let hosted = try host(DictionaryView(), room: room, theme: theme, session: session, store: store)
-        spin(seconds: 4) { self.element(labelled: "Tema 003", in: hosted.window) != nil || room.sizeClass == .compact }
+        spin(seconds: 4) { self.element(labelled: "Tema 003", in: hosted.window) != nil || room.sizeClass == .compact || there != nil || number != nil }
         spin(seconds: 0.8)
         return hosted
     }
@@ -980,7 +1193,7 @@ final class StudyTabsLayoutTests: XCTestCase {
         return Hosted(window: window, session: session, store: store)
     }
 
-    private func makeDictionary() throws -> String {
+    private func makeDictionary(topic: String = "Tema %03d") throws -> String {
         let path = tempDir.appendingPathComponent("prueba-\(UUID().uuidString).dcti").path
         let queue = try DatabaseQueue(path: path)
         try queue.write { db in
@@ -988,7 +1201,7 @@ final class StudyTabsLayoutTests: XCTestCase {
             for number in 1...120 {
                 try db.execute(
                     sql: "INSERT INTO Dictionary (Topic, Definition) VALUES (?, ?)",
-                    arguments: [String(format: "Tema %03d", number), "<p>\(Self.placeholder(words: 30, seed: number))</p>"]
+                    arguments: [String(format: topic, number), "<p>\(Self.placeholder(words: 30, seed: number))</p>"]
                 )
             }
         }

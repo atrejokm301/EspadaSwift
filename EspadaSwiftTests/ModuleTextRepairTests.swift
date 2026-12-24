@@ -1,3 +1,4 @@
+import GRDB
 import XCTest
 @testable import Espada
 
@@ -310,7 +311,33 @@ final class ModuleTextRepairTests: XCTestCase {
         }
         let stored = "יוים".unicodeScalars.map { String(format: "&#x%04X;", $0.value) }.joined()
         XCTAssertEqual(ModuleTextRepair.restoreHolams(in: entry(stored, "yom")), entry("יוֹם", "yom"), "as the module writes it")
-        XCTAssertEqual(LexiconArticle.parse(entry(stored, "yom")).lemma, "יוֹם")
+    }
+
+    /// Its headword and the words in its text, in an entry of any length, and the original beside
+    /// the Reina-Valera's words.
+    func testWhatADictionaryGivesHasThemBack() throws {
+        let other = #"<p>o <heb><b>קיל</b></heb> <span style="color:#000080;">col</span>; de una raíz: palabra, día.</p>"#
+        let short = entry("יוים", "yom") + other
+        let long = short + String(repeating: "<p>Una palabra detrás de otra, y ninguna en hebreo.</p>", count: 900) + other
+        XCTAssertTrue(EntryCut.isLong(long))
+        let path = FileManager.default.temporaryDirectory.appending(path: "Holam \(UUID().uuidString).lexi").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try DatabaseQueue(path: path).write { d in
+            try d.execute(sql: "CREATE TABLE Lexicon (Topic TEXT, Definition TEXT)")
+            try d.execute(sql: "INSERT INTO Lexicon VALUES ('H1', ?), ('H2', ?)", arguments: [short, long])
+        }
+        let dictionary = try ModuleDatabase(path: path)
+        for code in ["H1", "H2"] {
+            let found = try XCTUnwrap(dictionary.lexiconLookup(strong: code), code)
+            XCTAssertEqual(found.originalScript, "יוֹם", code)
+            XCTAssertEqual(found.pronunciation, "yom", code)
+            XCTAssertTrue(found.plain.contains("קֹל"), code)
+            XCTAssertFalse(found.plain.contains("קיל"), code)
+            XCTAssertEqual(found.long == nil, code == "H1")
+        }
+        let cuts = EntryCut.pieces(of: ModuleTextRepair.restoreHolams(in: long))
+        XCTAssertEqual(cuts.map(\.raw).joined().components(separatedBy: "קֹל").count, 3, "at both ends of a long one")
+        XCTAssertEqual(try dictionary.strongRenderings(code: "H1")?.original, "יוֹם")
     }
 
     func testAYodThatIsALetterStays() {
@@ -318,6 +345,94 @@ final class ModuleTextRepairTests: XCTestCase {
             XCTAssertEqual(ModuleTextRepair.restoreHolams(in: entry(word, sound)), entry(word, sound), sound)
         }
         XCTAssertEqual(ModuleTextRepair.restoreHolams(headword: "גּויי", pronunciation: "goi"), "גּוֹי", "one of each")
+    }
+
+    /// «strong-es» prints a shin and its dot as one character, U+FB2A.
+    func testAShinInOneCharacterIsALetterToo() {
+        for (printed, sound, word) in [("קָדוי\u{FB2A}", "cadósh", "קָדוֹ\u{FB2A}"), ("עינֶ\u{FB2A}", "ónesh", "עֹנֶ\u{FB2A}"), ("\u{FB2A}ימֵר", "shomér", "\u{FB2A}ֹמֵר")] {
+            XCTAssertEqual(ModuleTextRepair.restoreHolams(in: entry(printed, sound)), entry(word, sound), sound)
+        }
+        XCTAssertEqual(ModuleTextRepair.restoreHolams(in: entry("&#xFB2A;&#x05B4;&#x05DE;&#x05B0;&#xFB2A;&#x05D5;&#x05D9;&#x05DF;", "Shimsh&oacute;n")),
+                       entry("\u{FB2A}ִמְ\u{FB2A}וֹן", "Shimsh&oacute;n"), "as the module writes it")
+    }
+
+    /// One pronunciation for both words, whose «i» belongs to the first.
+    func testANameOfSeveralWordsIsReadAsAWhole() {
+        func name(_ first: String, _ second: String) -> String {
+            #"<p><heb><b>\#(first)</b> <b>\#(second)</b></heb></p><p><span style="color:#000080;">Shimrón Merón</span></p>"#
+        }
+        XCTAssertEqual(ModuleTextRepair.restoreHolams(in: name("שִׁמְרוין", "מְראוין")), name("שִׁמְרוֹן", "מְראוֹן"))
+    }
+
+    func testAWordInsideTheTextToo() {
+        func text(_ other: String) -> String {
+            entry("קוֹל", "col") + #"<p>o <heb><b>\#(other)</b></heb> <span style="color:#000080;">col</span>; de una raíz que no se usa</p>"#
+        }
+        XCTAssertEqual(ModuleTextRepair.restoreHolams(in: text("קיל")), text("קֹל"))
+    }
+
+    /// Vine says the word first: «roeh ( רֹעֵה , H7462 )».
+    func testThePronunciationMayStandBeforeTheWord() {
+        func vine(_ words: (sound: String, word: String)...) -> String {
+            "<p>" + words.map {
+                #"<span style="color:#000080;font-weight:bold;">\#($0.sound)</span> (<span style="color:#800080;">\#($0.word)</span>, <span style="color:#808000;">H1</span>)"#
+            }.joined(separator: ", o ") + ", una palabra.</p>"
+        }
+        for (printed, sound, word) in [("ריעֵה", "ro&rsquo;eh", "רֹעֵה"), ("אֶבְיוין", "&rsquo;eby&ocirc;n", "אֶבְיוֹן"), ("אֵל עוילָם", "&rsquo;el &rsquo;&ocirc;lam", "אֵל עוֹלָם")] {
+            XCTAssertEqual(ModuleTextRepair.restoreHolams(in: vine((sound, printed))), vine((sound, word)), sound)
+        }
+        XCTAssertEqual(ModuleTextRepair.restoreHolams(in: vine(("ad&ocirc;n", "אָדוין"), ("&rsquo;adonay", "אֲדינַי"))), vine(("ad&ocirc;n", "אָדוֹן"), ("&rsquo;adonay", "אֲדֹנַי")), "each its own")
+        let letters = vine(("bayit", "בַּיִת"), ("&rsquo;eli", "אלי"), ("shir", "שִׁיר"))
+        XCTAssertEqual(ModuleTextRepair.restoreHolams(in: letters), letters, "a yod that is a letter")
+    }
+
+    /// A long quotation has no pronunciation behind it: looked through once, not from each of its letters.
+    func testAsMuchHebrewAsAnEntryMayHave() {
+        let tags = String(repeating: "<b></b>", count: 41)
+        XCTAssertEqual(ModuleTextRepair.restoreHolams(in: entry("קויל" + tags, "col")), entry("קוֹל" + tags, "col"), "the longest headword has 83 parts")
+        let quotation = "<p>" + String(repeating: "קויל ", count: 1_500) + "</p>", start = Date()
+        XCTAssertEqual(ModuleTextRepair.restoreHolams(in: quotation), quotation)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+    }
+
+    /// The interlinear prints a Greek capital from Π on as the next letter; how the word is read tells.
+    func testAGreekCapitalOneLetterTooFar() {
+        let words = [
+            ("Ραῦλος1", " Paulos ", "Παῦλος1"), ("Ψριστοῦ4 Ἰησοῦ3", " › Christou Iêsou ", "Χριστοῦ4 Ἰησοῦ3"), ("ὁ1 Τίμων2", "ho Simôn", "ὁ1 Σίμων2"),
+            ("Υί1", "Ti", "Τί1"), ("Χίλιππος", "Philippos", "Φίλιππος"), ("Φἱός", "huios", "Υἱός"), ("Ωυχή", "psychê", "Ψυχή"), ("Σαββουνί", "Rabbouni", "Ραββουνί"),
+        ]
+        for (printed, sound, meant) in words { XCTAssertEqual(ModuleTextRepair.restoreGreekCapitals(printed, sounds: sound), meant) }
+        let right = [
+            ("Παῦλος", "Paulos"), ("Σίμων", "Simôn"), ("Τίτος", "Titos"), ("Χριστός", "Christos"), ("Φίλιππος", "Philippos"), ("Ψυχή", "psychê"), ("Ῥωμαῖοι", "Rhômaioi"),
+            ("Θεὸς", "Theos"), ("Ὑμεῖς", "Hymeis"), ("ἸΗΣΟΥΝ", "Iêsoun"), ("Ραῦλος", ""), ("Ραῦλος Τίμων", "Paulos"), ("→", ""), ("", "Paulos"),
+        ]
+        for (word, sound) in right { XCTAssertEqual(ModuleTextRepair.restoreGreekCapitals(word, sounds: sound), word) }
+
+        let tokens = StrongResolve.parseInterlinearTokens("‹ <grk>Ψριστοῦ4 Ἰησοῦ3</grk> › Christou Iêsou <num>G5547</num> <num>G2424</num> NGSM NGSM <blu>Jesucristo,</blu>")
+        XCTAssertEqual(tokens.map(\.greek), ["Χριστοῦ Ἰησοῦ"], "and so it is on the card")
+    }
+
+    /// The interlinear stores some accented letters as Hebrew ones, each in a tag of its own: «Jehovב».
+    func testAnAccentInAHebrewFont() throws {
+        let verses = [
+            ("<heb><blu>Jehov</blu><blu>ב</blu></heb> <heb>אֱלֹהֵי29</heb>", "<heb><blu>Jehová</blu></heb> <heb>אֱלֹהֵי29</heb>"),
+            ("<blu>ni</blu><blu>ס</blu><blu>o;</blu> <blu>י</blu><blu>l</blu>", "<blu>niño;</blu> <blu>él</blu>"),
+            ("<blu>pa</blu><blu>ם</blu><blu>s</blu> <blu>levant</blu><blu>ף</blu> <blu>t</blu><blu>ת</blu>", "<blu>país</blu> <blu>levantó</blu> <blu>tú</blu>"),
+        ]
+        for (stored, meant) in verses { XCTAssertEqual(ModuleTextRepair.restoreBlueAccents(in: stored), meant) }
+        for verse in ["<heb>ב</heb>1 <blu>en</blu>", "<blu>ב</blu> <heb>ב</heb>", "<blu>a</blu><blu>א</blu>", "Jehovב", ""] {
+            XCTAssertEqual(ModuleTextRepair.restoreBlueAccents(in: verse), verse)
+        }
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).bbli")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try DatabaseQueue(path: file.path).write { db in
+            try db.execute(sql: "CREATE TABLE Bible (Book INT, Chapter INT, Verse INT, Scripture TEXT)")
+            try db.execute(sql: "INSERT INTO Bible VALUES (14, 14, 4, ?)", arguments: [verses[0].0])
+        }
+        let module = try ModuleDatabase(path: file.path)
+        XCTAssertEqual(try module.loadVerse(book: 14, chapter: 14, verse: 4), verses[0].1, "read for a tap")
+        XCTAssertEqual(try module.loadChapter(book: 14, chapter: 14).map(\.scripture), [verses[0].1], "read for the page")
     }
 
     func testAHebrewWordWithoutItsPronunciationStaysAsItIs() {

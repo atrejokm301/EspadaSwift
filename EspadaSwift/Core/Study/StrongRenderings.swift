@@ -131,7 +131,7 @@ enum StrongRenderings {
     /// The renderings, transliteration and original word of a raw `Definition` cell.
     static func parse(raw: String) -> Entry? {
         guard !raw.isEmpty, !ESwordText.looksEncrypted(raw) else { return nil }
-        return parse(lines: lines(fromRaw: raw))
+        return parse(lines: lines(fromRaw: ModuleTextRepair.restoreHolams(in: raw)))
     }
 
     /// The entry's renderings, transliteration and original word, or nil when it has no list

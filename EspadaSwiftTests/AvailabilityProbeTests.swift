@@ -101,12 +101,12 @@ final class AvailabilityProbeTests: XCTestCase {
 
     // MARK: - What the badges were probed for
 
-    private func keys(verse: Int = 5, word: String = "amor", lexicon: String = "G26",
+    private func keys(verse: Int = 5, word: String = "amor", codes: [String] = [], lexicon: String = "G26",
                       commentaries: [String] = ["a.cmti", "b.cmti"], dictionaries: [String] = ["d.dcti"],
                       lexicons: [String] = ["l.lexi"], catalog: Int = 1)
         -> (commentary: StudySession.AvailabilityKey, dictionary: StudySession.AvailabilityKey, lexicon: StudySession.AvailabilityKey) {
         StudySession.availabilityKeys(
-            book: 40, chapter: 23, verse: verse, word: word, lexiconQuery: lexicon,
+            book: 40, chapter: 23, verse: verse, words: [word], codes: codes, lexiconQuery: lexicon,
             commentaries: commentaries, dictionaries: dictionaries, lexicons: lexicons, catalog: catalog
         )
     }
@@ -124,6 +124,22 @@ final class AvailabilityProbeTests: XCTestCase {
         XCTAssertNotEqual(before.dictionary, after.dictionary)
         XCTAssertNotEqual(before.lexicon, after.lexicon)
         XCTAssertEqual(keys().lexicon, keys(word: "caridad").lexicon, "the lexicons go by the Strong code")
+    }
+
+    /// (Vine has its entries under the numbers.)
+    func test_keys_theSameWordWithAnotherNumber_asksTheDictionariesAgain() {
+        func key(_ number: String?) -> StudySession.AvailabilityKey {
+            StudySession.availabilityKeys(
+                book: 40, chapter: 23, verse: 5, words: ["tierra"], number: number, lexiconQuery: "",
+                commentaries: [], dictionaries: ["d.dcti"], lexicons: [], catalog: 1
+            ).dictionary
+        }
+        XCTAssertNotEqual(key("H776"), key("H127"))
+        XCTAssertNotEqual(key("H776"), key(nil))
+        XCTAssertEqual(key("H776"), key("H776"))
+        // The article of its meaning goes by all of its numbers.
+        XCTAssertNotEqual(keys(codes: ["amó", "G25"]).dictionary, keys(codes: ["amó", "G26"]).dictionary)
+        XCTAssertNotEqual(keys(codes: ["amó", "G25"]).dictionary, keys().dictionary)
     }
 
     func test_keys_otherModulesOrANewCatalog_askEverythingAgain() {
