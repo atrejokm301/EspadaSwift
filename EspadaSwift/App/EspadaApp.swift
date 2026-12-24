@@ -56,6 +56,10 @@ struct EspadaApp: App {
                 await store.seedBundledModulesIfNeeded()
                 LaunchProfiler.mark("bundled_seed")
 
+                // The beta only: what Espada has, before any module is open.
+                await store.takeLibrary()
+                LaunchProfiler.mark("shared_library")
+
                 // 1) Fast catalog from disk cache (no SQLite Details for known files)
                 await store.rescan()
                 LaunchProfiler.mark("catalog_rescan")
@@ -107,7 +111,17 @@ struct EspadaApp: App {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in explainer.pause() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in explainer.leave() }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in explainer.comeBack() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                explainer.comeBack()
+                // The beta only: a module was imported or deleted in Espada meanwhile.
+                guard !showColdSplash else { return }
+                Task {
+                    guard await store.takeLibrary() else { return }
+                    await store.rescan()
+                    session.applyDefaultModules(from: store)
+                    await session.reloadChapterSafely()
+                }
+            }
         }
     }
 }

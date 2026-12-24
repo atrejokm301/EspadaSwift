@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Espada Visual: the visuals beta as an app of its own, next to the regular Espada on the phone.
 # Its own bundle ID gives it its own data, so the regular app and its library are never touched.
-# It is signed with the team's general profile already on this Mac, without
-# -allowProvisioningUpdates on purpose: nothing gets registered or changed in the Apple account.
-# But the model of «Explicar» lies in files of 5.8 GB that are read where they are, and iOS gives an
-# app that many addresses only with the two permissions of visuals.entitlements, which a general
-# profile cannot carry. With BIG_MODEL=1 Xcode registers this bundle ID in the account, with both.
-# This script builds and checks; it never installs. Modules are copied onto the phone afterwards and
+# It is signed with a profile of its own, for the permissions of visuals.entitlements: the two that
+# the model of «Explicar» needs (its files of 5.8 GB are read where they are, and iOS gives an app
+# that many addresses only with them), and the folder it has in common with Espada (SharedLibrary).
+# A permission that is new there: REGISTER=1 once, and Xcode adds it to the bundle ID in the Apple
+# account. Without it nothing gets registered or changed there.
+# This script builds and checks; it never installs. Its modules come from Espada on the phone and
 # never come near the repo (it is public).
 set -euo pipefail
 
@@ -23,10 +23,8 @@ DISPLAY_NAME="Espada Visual"
 BUILD_NUMBER="${BUILD_NUMBER:?set BUILD_NUMBER, one higher than the build on the phone}"
 # The devices this build is for: the package is rejected unless its profile lists each one.
 VISUALS_UDIDS="${VISUALS_UDIDS:?set VISUALS_UDIDS to the device UDID(s) this build is for}"
-SIGNING=()
-if [ "${BIG_MODEL:-}" = 1 ]; then
-  SIGNING=(-allowProvisioningUpdates ESPADA_ENTITLEMENTS="$ROOT/visuals.entitlements")
-fi
+SIGNING=(ESPADA_ENTITLEMENTS="$ROOT/visuals.entitlements")
+if [ "${REGISTER:-}" = 1 ]; then SIGNING+=(-allowProvisioningUpdates); fi
 OUT="$ROOT/build-visuals"
 LOG="$ROOT/build-visuals.log"
 
@@ -58,7 +56,7 @@ if ! xcodebuild \
   DEAD_CODE_STRIPPING=YES \
   ENABLE_NS_ASSERTIONS=NO \
   VALIDATE_PRODUCT=YES \
-  ${SIGNING[@]+"${SIGNING[@]}"} \
+  "${SIGNING[@]}" \
   build > "$LOG" 2>&1
 then
   grep -E "error:|requires|No profiles" "$LOG" | sort -u | head -20
@@ -103,14 +101,11 @@ codesign --verify --deep --strict "$APP"
 [ "$(lipo -archs "$BIN")" = "arm64" ]
 [ -z "$(find "$APP" -iname '*.bbl*' -o -iname '*.cmt*' -o -iname '*.dct*' -o -iname '*.lex*' -o -iname '*.ref*')" ]
 codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q "<string>$TEAM.$BUNDLE_ID</string>"
-if [ "${BIG_MODEL:-}" = 1 ]; then
-  for key in extended-virtual-addressing increased-memory-limit; do
-    codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q "com.apple.developer.kernel.$key"
-    security cms -D -i "$APP/embedded.mobileprovision" | grep -q "com.apple.developer.kernel.$key"
-  done
-else
-  echo "    WITHOUT the permissions of «Explicar»: BIG_MODEL=1 asks the Apple account for them"
-fi
+for permission in com.apple.developer.kernel.extended-virtual-addressing \
+  com.apple.developer.kernel.increased-memory-limit group.com.asignaciondelcielo.espada37swift; do
+  codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q "$permission"
+  security cms -D -i "$APP/embedded.mobileprovision" | grep -q "$permission"
+done
 PROFILE_DEVICES="$(security cms -D -i "$APP/embedded.mobileprovision" | plutil -extract ProvisionedDevices json -o - -)"
 for udid in $VISUALS_UDIDS; do
   if ! grep -qi "\"$udid\"" <<<"$PROFILE_DEVICES"; then

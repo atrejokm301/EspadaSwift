@@ -43,6 +43,7 @@ xcodebuild \
   DEVELOPMENT_TEAM="$TEAM" \
   CODE_SIGN_STYLE=Automatic \
   PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+  ESPADA_ENTITLEMENTS="$ROOT/espada.entitlements" \
   ARCHS=arm64 \
   ONLY_ACTIVE_ARCH=NO \
   LLVM_LTO=YES \
@@ -84,6 +85,12 @@ if command -v xcrun >/dev/null; then
     fi
   fi
   ls -lh "$BIN"
+fi
+
+# Without it the app works, but the beta no longer gets its modules (SharedLibrary).
+if [[ "$(codesign -d --entitlements - --xml "$APP" 2>/dev/null)" != *group.com.asignaciondelcielo.espada37swift* ]]; then
+  echo "ERROR: the app is signed without the folder it shares with the beta"
+  exit 1
 fi
 
 # NO_DEVICE_INSTALL=1: build + sign only (used by ~/.local/bin/resign-apps, which installs itself).

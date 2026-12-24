@@ -1183,7 +1183,8 @@ text itself, which stays. There is no definition of words: tried, wrong too ofte
   600 MB, all of it free but kept by the allocator, and no more after twenty times. Only a phone can say how much iOS leaves there.
 - **Addresses:** the files are read where they lie, 5.8 GB of them. Without `extended-virtual-addressing` and `increased-memory-limit` an iPhone
   refuses that in two launches of three (LiteRT-LM issue 2645). They need a profile of the app's own bundle ID:
-  `BIG_MODEL=1 ./build-visuals.sh` has Xcode register it. Without them the card says that iOS does not give it the room.
+  `build-visuals.sh` signs with them (`REGISTER=1` has Xcode register a permission that is new). Without them the card says that iOS does not
+  give it the room.
 - **Never in the background:** iOS stops all GPU work there, and what the library writes from then on is nonsense (issue 3087). So it stops at
   `willResignActive`, is closed in the background, and what was broken off is asked for again on coming back (`Explainer.visit`).
 - **Long texts** are cut in parts of at most 3 000 characters, each section by itself (`TextPart`), with ‹ 2 de 5 ›. The longest article is 205 parts.
@@ -1201,6 +1202,34 @@ text itself, which stays. There is no definition of words: tried, wrong too ofte
 - Tests: `ExplainerTests` and `ExplanationCardTests` (a stand-in writes in the model's place), and the package's own, where
   `TEST_RUNNER_GEMMA_MODEL=<file>` and `TEST_RUNNER_GEMMA_CACHE=<folder>` run the model itself.
 - **Before TestFlight:** the framework brings no privacy manifest; the app's own has to name what it uses.
+
+## One library with the beta — 2026-12-24, beta build 11 and Espada 1.0.1 (7)
+
+Espada and «Espada Visual» on one phone: 633 modules, 8 GB, once. iOS keeps an app's files to itself, so both belong to an app group
+(`group.com.asignaciondelcielo.espada37swift`), whose folder they have in common.
+
+- **The common folder is only where they are handed over** (`SharedLibrary`). After every scan Espada lays its modules there with `clonefile`;
+  the beta takes them into its own library at its start and on coming back to the front, with `clonefile` too. A clone is a file of its own in the
+  same blocks: no space, and each app reads, replaces and deletes its own. Never a real copy: when a clone fails, that module is left for the
+  next time, and the log says why.
+- **Why nobody reads a module in there:** iOS ends an app that is suspended with a database open in a common folder (0xdead10cc), and there are
+  reports of such folders found empty after an update. Nothing depends on it: Espada fills it again.
+- **What goes where:** a module imported, replaced or deleted in Espada is so in the beta too. One deleted in the beta stays deleted there and stays in
+  Espada. One imported in the beta is never touched, unless it is the same as Espada's: then it is swapped for a clone and gives its space back.
+- **When Espada's library is lost** (emptied, or deleted with the app and installed again) the beta keeps what it has, and that goes into the phone's
+  backup again. Otherwise only Espada's own files are in the backup, and after a restore the beta gets its modules from Espada.
+- **Each side remembers which file it was** (size, date and the file's number), not just the name: the same module imported again is another file in
+  blocks of its own, and would stand there twice for good. Before it touches anything the beta writes down what it is about to replace or
+  delete (`modulos-de-espada.json`), so a round that is cut off is finished the next time.
+- **An import leaves the old module until the new one is whole** (`.importando`, then `rename`). It used to delete first, and a copy that
+  failed or was cut off would now be missing in the beta as well.
+- **The catalog goes along** (`catalogo.json`): measuring 542 new modules took the beta 24 s behind the start picture, with Espada's catalog 0.7 s.
+- **Who gives and who takes:** the bundle ID (`.visuals` takes). Without the permission (family, TestFlight, tests) nothing happens. To try the giving
+  side with the beta alone, start it from the Mac with `ESPADA_GIVES_LIBRARY=1`.
+- **The permission:** `espada.entitlements` (`build-release.sh`) and `visuals.entitlements` (`build-visuals.sh`, with the two of «Explicar»). Both
+  scripts stop when the signed app does not have it.
+- If Espada is deleted and the beta stays, the common folder still holds every block: deleting modules in the beta then frees nothing.
+- Settings may count the clones as each app's own; the free space of the phone is what is true.
 
 ## Suggested next steps (optional — user deferred some)
 

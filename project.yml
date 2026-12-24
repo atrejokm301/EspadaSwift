@@ -97,7 +97,7 @@ targets:
         INFOPLIST_KEY_UISupportsDocumentBrowser: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
-        # None, but for the beta: build-visuals.sh names a file.
+        # None, but for the apps on the phone: build-release.sh and build-visuals.sh name a file.
         CODE_SIGN_ENTITLEMENTS: $(ESPADA_ENTITLEMENTS)
         SWIFT_EMIT_LOC_STRINGS: YES
         ENABLE_PREVIEWS: YES

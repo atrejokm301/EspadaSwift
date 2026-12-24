@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import UIKit
 
 /// Catalog + lazy open of e-Sword modules. Only selected modules are opened.
@@ -31,6 +32,10 @@ final class ModuleStore {
     /// them the probe after a verse tap ended at about 0.55 s here, against 1.4 s on `ioQueue`
     /// (Mac simulator, 2026-12-05).
     private let probeQueue = DispatchQueue(label: "com.asignaciondelcielo.espada.modules.probe", qos: .utility)
+    /// Nobody waits for what Espada gives the beta.
+    private let sharingQueue = DispatchQueue(label: "com.asignaciondelcielo.espada.modules.sharing", qos: .utility)
+    /// What the beta has taken already.
+    @ObservationIgnored private var takenGift: Date?
 
     // MARK: - Strong's reverse index
 
@@ -211,6 +216,8 @@ final class ModuleStore {
         do {
             let list: [ModuleInfo] = try await withCheckedThrowingContinuation { cont in
                 ioQueue.async {
+                    // What an import left when the app was closed in the middle of it.
+                    try? FileManager.default.removeItem(at: dir.appendingPathComponent(Self.unfinishedImport))
                     cont.resume(returning: Self.scanDirectory(dir, cache: cacheSnapshot, lightweight: true))
                 }
             }
@@ -218,10 +225,69 @@ final class ModuleStore {
             modules = Self.sorted(list)
             catalogGeneration &+= 1
             demotedDuplicatePaths = Self.demotedDuplicates(in: modules)
+            giveLibrary()
         } catch {
             lastError = error.localizedDescription
             // Keep previous catalog rather than crash
         }
+    }
+
+    // MARK: - One library with the beta
+
+    /// Espada: after every scan its modules are laid where the beta finds them (`SharedLibrary`).
+    private func giveLibrary() {
+        guard !SharedLibrary.takes, let common = SharedLibrary.commonFolder else { return }
+        let library = modulesDirectory, catalog = cacheURL
+        sharingQueue.async {
+            _ = Self.sharing("given") { try SharedLibrary.give(library, catalog: catalog, to: common) }
+        }
+    }
+
+    /// The beta: its library gets what Espada has now. True when the catalog has to be scanned again.
+    @MainActor
+    @discardableResult
+    func takeLibrary() async -> Bool {
+        guard SharedLibrary.takes, let common = SharedLibrary.commonFolder,
+              let gift = SharedLibrary.given(in: common), gift != takenGift else { return false }
+        let library = modulesDirectory
+        let change = await withCheckedContinuation { cont in
+            ioQueue.async {
+                cont.resume(returning: Self.sharing("taken") { try SharedLibrary.take(from: common, into: library) })
+            }
+        }
+        guard let change else { return false }
+        if change.failed == 0 { takenGift = gift }
+        guard change.isInCatalog else { return false }
+        // What Espada measured of the new ones; the scan still checks each file's size and date.
+        metaCache.merge(Self.readMetaCache(SharedLibrary.catalogURL(in: common))) { _, theirs in theirs }
+        // A module that was replaced goes on being read from its old file while it is open.
+        dbLock.lock()
+        openDBs.removeAll()
+        openOrder.removeAll()
+        dbLock.unlock()
+        chapterCache.removeAll()
+        clearInterlinearTokenCache()
+        return true
+    }
+
+    /// No library depends on it: a failure is a line in the log, and the next time it goes on from there.
+    private static func sharing(_ verb: String, _ work: () throws -> SharedLibrary.Change) -> SharedLibrary.Change? {
+        let log = Logger(subsystem: "com.asignaciondelcielo.espada37swift", category: "SharedLibrary")
+        let start = Date(), before = freeSpace()
+        do {
+            let change = try work()
+            let line = "\(verb): \(change), \(-start.timeIntervalSinceNow) s, free \(before) -> \(freeSpace())"
+            log.notice("\(line, privacy: .public)")
+            return change
+        } catch {
+            log.error("\(verb, privacy: .public): \(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
+
+    private static func freeSpace() -> Int {
+        let values = try? URL.applicationSupportDirectory.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+        return values?.volumeAvailableCapacity ?? 0
     }
 
     func modules(of kind: ModuleKind, includeEncrypted: Bool = false) -> [ModuleInfo] {
@@ -418,12 +484,10 @@ final class ModuleStore {
                         defer { if nested { url.stopAccessingSecurityScopedResource() } }
                         do {
                             let dest = destDir.appendingPathComponent(name)
-                            let fm = FileManager.default
-                            if fm.fileExists(atPath: dest.path) {
-                                try fm.removeItem(at: dest)
-                            }
                             // Prefer coordinated copy for Files provider / iCloud
                             try Self.copyFileCoordinated(from: url, to: dest)
+                            // An open module would go on being read from its old file.
+                            self.close(path: dest.path)
                             cont.resume(returning: .success(()))
                         } catch {
                             cont.resume(returning: .failure(error))
@@ -1175,17 +1239,23 @@ final class ModuleStore {
 
     // MARK: - Private
 
-    private static func copyFileCoordinated(from src: URL, to dest: URL) throws {
+    private static let unfinishedImport = ".importando"
+
+    /// The module of that name stays until the new one is whole: a copy that fails or is cut off
+    /// changes nothing, here or in the beta.
+    static func copyFileCoordinated(from src: URL, to dest: URL) throws {
         var coordError: NSError?
         var copyError: Error?
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(readingItemAt: src, options: [], writingItemAt: dest, options: .forReplacing, error: &coordError) { readURL, writeURL in
             do {
                 let fm = FileManager.default
-                if fm.fileExists(atPath: writeURL.path) {
-                    try fm.removeItem(at: writeURL)
+                let new = writeURL.deletingLastPathComponent().appendingPathComponent(unfinishedImport)
+                try? fm.removeItem(at: new)
+                try fm.copyItem(at: readURL, to: new)
+                guard rename(new.path, writeURL.path) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                 }
-                try fm.copyItem(at: readURL, to: writeURL)
             } catch {
                 copyError = error
             }
@@ -1207,13 +1277,15 @@ final class ModuleStore {
         chapterCache.remove(path: path)
     }
 
-    private func loadMetaCache() {
-        guard let data = try? Data(contentsOf: cacheURL),
+    private func loadMetaCache() { metaCache = Self.readMetaCache(cacheURL) }
+
+    private static func readMetaCache(_ url: URL) -> [String: CachedMeta] {
+        guard let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode([String: CachedMeta].self, from: data) else {
-            return
+            return [:]
         }
         // Drop entries written by an older schema so their missing fields get measured.
-        metaCache = decoded.filter { $0.value.schemaVersion == CachedMeta.currentSchemaVersion }
+        return decoded.filter { $0.value.schemaVersion == CachedMeta.currentSchemaVersion }
     }
 
     private func saveMetaCache() {
