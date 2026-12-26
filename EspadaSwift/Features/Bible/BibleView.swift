@@ -17,6 +17,18 @@ struct BibleView: View {
     /// Horizontal chapter morph (swipe left → next, right → previous) — not fling paging.
     @State private var chapterSwipe = ChapterSwipeMorphController()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if ESPADA_BETA
+    @State private var keySentencesAvailable = false
+    @State private var keySentenceTarget: KeySentenceTarget?
+    @State private var pendingKeySentenceLink: StudyLink?
+    /// Marking verses for a question: its own state, so taps never move the reading position
+    /// or touch saved highlights.
+    @State private var isSelectingVerses = false
+    @State private var verseSelection = VerseSelection()
+    @State private var showVerseQuestion = false
+    @State private var verseQuestion = VerseQuestionModel()
+    @State private var pendingQuestionLink: StudyLink?
+    #endif
 
     private var usePadChrome: Bool {
         EspadaAdaptive.prefersWideChrome(horizontalSizeClass: horizontalSizeClass)
@@ -48,6 +60,15 @@ struct BibleView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 topChrome
             }
+            #if ESPADA_BETA
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isSelectingVerses {
+                    verseSelectionBar
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.22), value: isSelectingVerses)
+            #endif
             .animation(.easeInOut(duration: 0.22), value: chrome.isHidden)
             .animation(.easeInOut(duration: 0.18), value: session.contextBannerText)
             .espadaThemedScreen()
@@ -69,6 +90,34 @@ struct BibleView: View {
                             .presentationCompactAdaptation(.sheet)
                     }
                 }
+                #if ESPADA_BETA
+                // In the top bar: the pill row has no room left for the chapter name.
+                if keySentencesAvailable {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Menu {
+                            Button {
+                                chrome.show()
+                                keySentenceTarget = KeySentenceTarget(
+                                    book: session.book, chapter: session.chapter, verse: session.verse
+                                )
+                            } label: {
+                                Label(
+                                    "Frases clave de \(BibleBooks.reference(book: session.book, chapter: session.chapter, verse: session.verse))",
+                                    systemImage: "text.quote"
+                                )
+                            }
+                            Button {
+                                startSelectingVerses()
+                            } label: {
+                                Label("Seleccionar versículos y preguntar", systemImage: "checkmark.circle")
+                            }
+                        } label: {
+                            Image(systemName: "text.quote")
+                        }
+                        .accessibilityLabel("Frases clave y preguntas")
+                    }
+                }
+                #endif
                 ToolbarItem(placement: .topBarTrailing) {
                     ModulePickerMenu(
                         title: "Biblia",
@@ -110,6 +159,39 @@ struct BibleView: View {
                     }
                 )
             }
+            #if ESPADA_BETA
+            .sheet(item: $keySentenceTarget, onDismiss: {
+                if let link = pendingKeySentenceLink {
+                    pendingKeySentenceLink = nil
+                    session.openStudyLink(link)
+                }
+            }) { target in
+                KeySentencesSheet(target: target) { link in
+                    pendingKeySentenceLink = link
+                    keySentenceTarget = nil
+                }
+            }
+            .sheet(isPresented: $showVerseQuestion, onDismiss: {
+                if let link = pendingQuestionLink {
+                    pendingQuestionLink = nil
+                    session.openStudyLink(link)
+                }
+            }) {
+                VerseQuestionSheet(selection: verseSelection.sorted, model: verseQuestion) { link in
+                    pendingQuestionLink = link
+                    showVerseQuestion = false
+                }
+            }
+            .task(id: chapterIdentity) {
+                keySentencesAvailable = OnDeviceKeySentencePicker.isAvailable
+            }
+            // A memory warning trims the list and forgets it: marking needs it whole again.
+            .task(id: "\(isSelectingVerses)-\(session.isShowingCurrentChapter)") {
+                if isSelectingVerses, !session.isShowingCurrentChapter {
+                    await session.reloadChapter()
+                }
+            }
+            #endif
             .task(id: "\(session.activeBiblePath ?? "")-\(session.book)-\(session.chapter)") {
                 await session.reloadChapter()
             }
@@ -240,7 +322,7 @@ struct BibleView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(session.chapterVerses) { row in
-                        let studied = studyMode && row.verse == session.verse
+                        let studied = isStudied(row.verse)
                         // Section titles sit above their verse, outside its selection box;
                         // the scroll anchor covers both, so a jump to the verse shows them.
                         VStack(alignment: .leading, spacing: 0) {
@@ -250,23 +332,25 @@ struct BibleView: View {
                                     verse: row.verse,
                                     tokens: studied ? session.selectedVerseTokens : nil,
                                     opensChapter: row.verse == session.chapterVerses.first?.verse,
-                                    onSelect: { session.selectVerse(row.verse) }
+                                    onSelect: { tapVerse(row.verse) }
                                 )
                             }
                             VerseRowView(
                                 row: row,
-                                isSelected: row.verse == session.verse,
+                                isSelected: isMarked(row.verse),
                                 highlight: session.highlightColor(for: row.verse),
                                 tokens: studied ? session.selectedVerseTokens.verseBody : nil,
                                 studyMode: studied,
                                 onSelect: {
-                                    session.selectVerse(row.verse)
+                                    tapVerse(row.verse)
                                 },
                                 onHighlight: {
-                                    session.selectVerse(row.verse)
-                                    highlightVerse = row.verse
+                                    holdVerse(row.verse)
                                 }
                             )
+                            #if ESPADA_BETA
+                            .accessibilityAddTraits(isSelectingVerses && isMarked(row.verse) ? .isSelected : [])
+                            #endif
                             if !row.trailing.isEmpty {
                                 // A title the last verse carries for the next chapter.
                                 VerseHeadingsView(
@@ -274,7 +358,7 @@ struct BibleView: View {
                                     verse: row.verse,
                                     tokens: nil,
                                     opensChapter: false,
-                                    onSelect: { session.selectVerse(row.verse) }
+                                    onSelect: { tapVerse(row.verse) }
                                 )
                             }
                         }
@@ -334,6 +418,142 @@ struct BibleView: View {
             )
         }
     }
+
+    private func isStudied(_ verse: Int) -> Bool {
+        #if ESPADA_BETA
+        if isSelectingVerses { return false } // plain rows: a tap marks the verse, not a word
+        #endif
+        return studyMode && verse == session.verse
+    }
+
+    private func isMarked(_ verse: Int) -> Bool {
+        #if ESPADA_BETA
+        if isSelectingVerses {
+            return session.isShowingCurrentChapter && verseSelection.contains(selectedVerse(verse))
+        }
+        #endif
+        return verse == session.verse
+    }
+
+    private func tapVerse(_ verse: Int) {
+        #if ESPADA_BETA
+        if isSelectingVerses {
+            if session.isShowingCurrentChapter {
+                verseSelection.toggle(selectedVerse(verse))
+            }
+            return
+        }
+        #endif
+        session.selectVerse(verse)
+    }
+
+    private func holdVerse(_ verse: Int) {
+        #if ESPADA_BETA
+        if isSelectingVerses { return }
+        #endif
+        session.selectVerse(verse)
+        highlightVerse = verse
+    }
+
+    #if ESPADA_BETA
+    private func selectedVerse(_ verse: Int) -> SelectedVerse {
+        SelectedVerse(book: session.book, chapter: session.chapter, verse: verse)
+    }
+
+    /// Starts from the verse already open, so asking about one verse takes no extra tap.
+    private func startSelectingVerses() {
+        chrome.show()
+        verseSelection.clear()
+        if session.isShowingCurrentChapter,
+           session.chapterVerses.contains(where: { $0.verse == session.verse }) {
+            verseSelection.toggle(selectedVerse(session.verse))
+        }
+        verseQuestion.reset()
+        isSelectingVerses = true
+    }
+
+    private func stopSelectingVerses() {
+        isSelectingVerses = false
+        verseSelection.clear()
+        verseQuestion.reset()
+    }
+
+    private var verseSelectionBar: some View {
+        let chapter = session.isShowingCurrentChapter
+            ? session.chapterVerses.map { selectedVerse($0.verse) }
+            : []
+        let wholeChapter = verseSelection.containsAll(of: chapter)
+        let count = verseSelection.count
+        return HStack(spacing: 8) {
+            Button {
+                stopSelectingVerses()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(themes.theme.primaryText)
+                    .frame(width: 44, height: 44)
+                    .background(themes.theme.background.opacity(0.7), in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Terminar selección")
+
+            // The count gives way first: the two actions must always read in full.
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: count == 1 ? "1 versículo" : "\(count) versículos")
+                Text(verbatim: "\(count) vers.")
+                Text(verbatim: "\(count)")
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(themes.theme.primaryText)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(count == 1 ? "1 versículo seleccionado" : "\(count) versículos seleccionados")
+
+            Button {
+                verseSelection.toggleChapter(chapter)
+            } label: {
+                Text(verbatim: wholeChapter ? "Quitar" : "Capítulo")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(themes.theme.primaryText)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(themes.theme.background.opacity(0.7), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .disabled(chapter.isEmpty)
+            .accessibilityLabel(wholeChapter ? "Quitar todo el capítulo" : "Seleccionar todo el capítulo")
+
+            Button {
+                showVerseQuestion = true
+            } label: {
+                Text("Preguntar")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(themes.theme.background)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .background(themes.theme.primaryText, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .disabled(verseSelection.isEmpty)
+            .opacity(verseSelection.isEmpty ? 0.4 : 1)
+        }
+        .padding(8)
+        .background(themes.theme.card, in: Capsule())
+        .overlay(Capsule().strokeBorder(themes.theme.hairline, lineWidth: 1))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
+    #endif
 
     private func commitChapterSwipe(_ decision: ChapterSwipeDecision) {
         chrome.show()

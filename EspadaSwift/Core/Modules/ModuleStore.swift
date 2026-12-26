@@ -1244,3 +1244,30 @@ final class ModuleStore {
         return result
     }
 }
+
+#if ESPADA_BETA
+extension ModuleStore {
+    /// One commentary's notes for any set of verses, off the main thread, a chapter at a time.
+    func commentaryNotesAsync(
+        modulePath: String,
+        covering verses: [SelectedVerse],
+        characterBudget: Int
+    ) async throws -> CommentaryNoteBatch {
+        let ordered = verses.sorted()
+        return try await VerseQuestionSearch.readChapters(
+            of: ordered,
+            characterBudget: characterBudget
+        ) { book, chapter, remaining in
+            try await self.onIOQueue {
+                // Only the fetch holds the store's lock; decoding happens after it is released.
+                let (raw, rules) = try self.withDatabase(path: modulePath) { db in
+                    (try db.rawCommentaryNotes(covering: ordered, book: book, chapter: chapter), db.sectionRules)
+                }
+                return try ModuleDatabase.decodeCommentaryNotes(
+                    raw, book: book, rules: rules, characterBudget: remaining
+                )
+            }
+        }
+    }
+}
+#endif

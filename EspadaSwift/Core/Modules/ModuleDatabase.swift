@@ -1423,3 +1423,97 @@ enum ModuleError: LocalizedError {
         }
     }
 }
+
+#if ESPADA_BETA
+/// A verse note as stored, before its markup is decoded.
+struct RawCommentaryNote: Sendable {
+    let chapterBegin: Int
+    let verseBegin: Int
+    let chapterEnd: Int
+    let verseEnd: Int
+    let comments: String
+}
+
+extension ModuleDatabase {
+    /// The notes one chapter's query finds that touch the marked verses (`ordered`, sorted).
+    /// A note spanning chapters belongs to the chapter of the first marked verse it covers,
+    /// so reading every marked chapter yields each note exactly once.
+    func rawCommentaryNotes(
+        covering ordered: [SelectedVerse],
+        book: Int,
+        chapter: Int
+    ) throws -> [RawCommentaryNote] {
+        try dbQueue.read { db in
+            guard let table = try commentaryTables(db).verse else { return [] }
+            var notes: [RawCommentaryNote] = []
+            let rows = try Row.fetchCursor(
+                db,
+                sql: """
+                SELECT ChapterBegin, VerseBegin, ChapterEnd, VerseEnd, Comments
+                FROM "\(table)"
+                WHERE Book=?
+                  AND ChapterBegin <= ?
+                  AND (ChapterEnd = 0 OR ChapterEnd >= ?)
+                """,
+                arguments: [book, chapter, chapter]
+            )
+            while let row = try rows.next() {
+                let cb = intValue(row, keys: ["ChapterBegin", "chapterBegin"]) ?? 0
+                let vb = intValue(row, keys: ["VerseBegin", "verseBegin"]) ?? 0
+                let ce = intValue(row, keys: ["ChapterEnd", "chapterEnd"]) ?? 0
+                let ve = intValue(row, keys: ["VerseEnd", "verseEnd"]) ?? 0
+                let endChapter = ce == 0 ? cb : ce
+                let endVerse = ve == 0 ? vb : ve
+                guard let first = SelectedVerse.firstCovered(
+                    in: ordered,
+                    book: book,
+                    from: (cb, vb),
+                    through: (endChapter, endVerse)
+                ), first.chapter == chapter else { continue }
+                let comments = cellString(row, "Comments")
+                guard !comments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                notes.append(RawCommentaryNote(
+                    chapterBegin: cb, verseBegin: vb,
+                    chapterEnd: endChapter, verseEnd: endVerse,
+                    comments: comments
+                ))
+            }
+            return notes
+        }
+    }
+
+    /// Decodes notes up to the budget. Static so it runs after the store's lock is released:
+    /// that lock is also taken on the main thread, by memory warnings.
+    static func decodeCommentaryNotes(
+        _ raw: [RawCommentaryNote],
+        book: Int,
+        rules: SectionTitleRules?,
+        characterBudget: Int
+    ) throws -> CommentaryNoteBatch {
+        var batch = CommentaryNoteBatch()
+        var used = 0
+        for note in raw {
+            if ESwordText.looksEncrypted(note.comments) {
+                throw ModuleError.encrypted
+            }
+            let plain = boundedPlain(note.comments)
+            guard !plain.isEmpty else { continue }
+            if used + plain.count > characterBudget {
+                batch.reachedLimit = true
+                return batch
+            }
+            used += plain.count
+            batch.rows.append(CommentaryNoteRow(
+                book: book,
+                chapterBegin: note.chapterBegin,
+                verseBegin: note.verseBegin,
+                chapterEnd: note.chapterEnd,
+                verseEnd: note.verseEnd,
+                plain: plain,
+                sections: commentarySections(note.comments, rules: rules)
+            ))
+        }
+        return batch
+    }
+}
+#endif

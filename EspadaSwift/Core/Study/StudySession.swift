@@ -2747,3 +2747,13 @@ final class StudySession {
         }
     }
 }
+
+#if ESPADA_BETA
+extension StudySession {
+    /// False for the moment after navigating, while the list still shows the previous chapter:
+    /// a tap then would mark that verse number in the wrong chapter.
+    var isShowingCurrentChapter: Bool {
+        lastPresentedChapterKey == "\(activeBiblePath ?? "")|\(book)|\(chapter)"
+    }
+}
+#endif
